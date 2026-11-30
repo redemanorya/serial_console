@@ -1,0 +1,347 @@
+#include <QtTest>
+#include <QAbstractItemModel>
+#include "log_exporter.h"
+#include "serial_tab_page.h"
+#include "release_update.h"
+
+class SerialLogTests : public QObject {
+    Q_OBJECT
+
+private:
+    static void receive(SerialTabPage& page, const QByteArray& data)
+    {
+        QVERIFY(QMetaObject::invokeMethod(&page, "onDataReceived",
+                                         Qt::DirectConnection,
+                                         Q_ARG(QByteArray, data),
+                                         Q_ARG(QString, QStringLiteral("COM9"))));
+    }
+
+private slots:
+    void sustainedTrafficRefreshesWithoutWaitingForSilence()
+    {
+        SerialTabPage first;
+        SerialTabPage second;
+        SerialTabPage third;
+        const QList<SerialTabPage*> panes{&first, &second, &third};
+        QByteArray block;
+        QVector<QByteArray> expected;
+        qsizetype delivered = 0;
+        QTimer input;
+        input.setTimerType(Qt::PreciseTimer);
+        input.setInterval(5);
+        connect(&input, &QTimer::timeout, this, [&] {
+            block.clear();
+            for (int i = 0; i < 26; ++i) {
+                const auto line = "LineIn " + QByteArray::number(expected.size()) +
+                                  " " + QByteArray(42, 'x') + "\r\n";
+                expected.append(line);
+                block += line;
+            }
+            for (auto* pane : panes) receive(*pane, block);
+            delivered += block.size();
+        });
+        input.start();
+        QTRY_VERIFY_WITH_TIMEOUT(first.logModel_.rowCount() >= 100 &&
+                                 second.logModel_.rowCount() >= 100 &&
+                                 third.logModel_.rowCount() >= 100, 600);
+        QVERIFY(input.isActive());
+        input.stop();
+        for (auto* pane : panes) {
+            QTRY_COMPARE_WITH_TIMEOUT(pane->logModel_.rowCount(), expected.size(), 400);
+            QCOMPARE(pane->rxBytes(), delivered);
+            const auto actual = pane->logBuffer_.getAll();
+            for (qsizetype i = 0; i < expected.size(); ++i)
+                QCOMPARE(actual[i].rawBytes, expected[i]);
+        }
+    }
+
+    void textResumesAcrossBurstBoundaryAndKeepsCrLfTogether()
+    {
+        SerialTabPage page;
+        page.setReceiveDisplayMode(static_cast<int>(LogDisplayMode::Text));
+        const QByteArray first = QByteArray(4095, 'A') + '\r';
+        receive(page, first);
+        receive(page, "\nnext\r\n");
+        QTRY_COMPARE_WITH_TIMEOUT(page.bufferSize(), 2, 200);
+        const auto records = page.logBuffer_.getAll();
+        QCOMPARE(records[0].rawBytes, first + '\n');
+        QCOMPARE(records[1].rawBytes, QByteArray("next\r\n"));
+    }
+
+    void overCapacityBatchKeepsNewestRows()
+    {
+        LogListModel model;
+        model.setMaxEntries(100);
+        QVector<LogEntry> rows;
+        for (int i = 0; i < 250; ++i)
+            rows.append(LogParser::parseLine(QByteArray::number(i), QStringLiteral("COM9")));
+        model.appendBatch(rows);
+        QCOMPARE(model.rowCount(), 100);
+        QVERIFY(model.getText(0).endsWith(QStringLiteral(" 150")));
+        model.appendBatch(rows.sliced(0, 25));
+        QCOMPARE(model.rowCount(), 100);
+        QVERIFY(model.getText(0).endsWith(QStringLiteral(" 175")));
+        QVERIFY(model.getText(99).endsWith(QStringLiteral(" 24")));
+    }
+
+    void releaseCheckUsesVersionOrderAndPlatformAssets()
+    {
+        const auto release = [](const QString& tag, bool pre = false, bool draft = false,
+                                const QString& package = "SerialDebugPlatform-Windows-x64.zip") {
+            return QJsonObject{{"tag_name", tag}, {"prerelease", pre}, {"draft", draft},
+                               {"assets", QJsonArray{QJsonObject{{"name", package}, {"state", "uploaded"}}}}};
+        };
+        const QJsonArray releases{
+            release("v1.9.0"), release("v2.0.0-rc2", true), release("v2.0.0", false),
+            release("v2.0.0-rc10", true), release("v2.1.0-rc2", true),
+            release("v2.2.0", false, false, "macOS.dmg"), release("v9.0.0", false, true)
+        };
+        const auto check = [&](const QString& installed) {
+            return ReleaseUpdate::newestCompatible(releases, installed, "owner/serial_console",
+                                                   "-Windows-x64.zip");
+        };
+        QCOMPARE(check("2.0.0-rc2")["latestVersion"].toString(), QStringLiteral("v2.1.0-rc2"));
+        QVERIFY(check("2.0.0").isEmpty());
+        QVERIFY(check("2.1.0-rc2").isEmpty());
+        QCOMPARE(ReleaseUpdate::newestCompatible(
+                     QJsonArray{release("v2.0.0-rc10", true), release("v2.0.0-rc2", true)},
+                     "2.0.0-rc1", "owner/serial_console", "-Windows-x64.zip")["latestVersion"].toString(),
+                 QStringLiteral("v2.0.0-rc10"));
+    }
+
+    void rawModeDoesNotSplitEmbeddedNewline()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        page.setReceiveDisplayMode(static_cast<int>(LogDisplayMode::Hex));
+
+        const QByteArray frame = QByteArray::fromHex("AA000AFF55");
+        receive(page, frame.left(3));
+        receive(page, frame.mid(3));
+
+        QTRY_COMPARE_WITH_TIMEOUT(page.bufferSize(), 1, 250);
+        const QJsonObject entry = page.getRecentLogs(1).first().toObject();
+        QCOMPARE(entry["raw_hex"].toString(), QStringLiteral("AA 00 0A FF 55"));
+        QCOMPARE(page.rxBytes(), qint64(frame.size()));
+    }
+
+    void noNewlineDataIsFlushedAfterIdle()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        receive(page, QByteArray("partial"));
+
+        QCOMPARE(page.bufferSize(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(page.bufferSize(), 1, 250);
+        const QJsonObject entry = page.getRecentLogs(1).first().toObject();
+        QCOMPARE(entry["raw_hex"].toString(), QStringLiteral("70 61 72 74 69 61 6C"));
+    }
+
+    void pauseKeepsBufferingButStopsModelRefresh()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        page.setReceiveDisplayMode(static_cast<int>(LogDisplayMode::Hex));
+        page.setPaused(true);
+        receive(page, QByteArray::fromHex("010203"));
+
+        QTRY_COMPARE_WITH_TIMEOUT(page.bufferSize(), 1, 250);
+        QCOMPARE(page.rxBytes(), qint64(3));
+        auto* model = qobject_cast<QAbstractItemModel*>(page.logModel());
+        QVERIFY(model);
+        QCOMPARE(model->rowCount(), 0);
+
+        page.setPaused(false);
+        QCOMPARE(model->rowCount(), 1);
+    }
+
+    void textModePreservesOriginalLineBytes()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        page.setReceiveDisplayMode(static_cast<int>(LogDisplayMode::Text));
+        receive(page, QByteArray::fromHex("FF410D0A"));
+
+        QTRY_COMPARE_WITH_TIMEOUT(page.bufferSize(), 1, 300);
+        const QJsonObject entry = page.getRecentLogs(1).first().toObject();
+        QCOMPARE(entry["raw_hex"].toString(), QStringLiteral("FF 41 0D 0A"));
+        QCOMPARE(entry["text"].toString(), QStringLiteral("\\FFA"));
+        auto* model = qobject_cast<LogListModel*>(page.logModel());
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 1, 300);
+        QVERIFY(model->getText(0).endsWith(QStringLiteral("\\FFA")));
+    }
+
+    void mixedStartupBurstKeepsReadableLines()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        const QByteArray first("jump_to_code_addr\r\n");
+        const QByteArray mixed = "Start U" + QByteArray::fromHex("F0F000F800F00000F8") +
+                                 "DCDC 1@Circuit\r\n";
+        const QByteArray last("Rst:0x20-LVD\r\n");
+        const QByteArray burst = first + mixed + last;
+        receive(page, burst.left(first.size() + 8));
+        receive(page, burst.mid(first.size() + 8));
+
+        QTRY_COMPARE_WITH_TIMEOUT(page.bufferSize(), 3, 300);
+        const auto entries = page.getRecentLogs(3);
+        QByteArray restored;
+        for (const auto& entry : entries)
+            restored += QByteArray::fromHex(entry.toObject()["raw_hex"].toString().toLatin1());
+        QCOMPARE(restored, burst);
+        auto* model = qobject_cast<LogListModel*>(page.logModel());
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 3, 300);
+        const QString expected = QStringLiteral("Start U\\F0\\F0\\00\\F8\\00\\F0\\00\\00\\F8DCDC 1@Circuit");
+        QVERIFY(model->getText(0).endsWith(QStringLiteral("jump_to_code_addr")));
+        QVERIFY(model->getText(1).endsWith(expected));
+        QVERIFY(model->getText(2).endsWith(QStringLiteral("Rst:0x20-LVD")));
+        QVERIFY(LogExporter::generateText(page.logBuffer_.getAll(), QStringLiteral("COM9")).contains(expected));
+
+        page.setReceiveDisplayMode(static_cast<int>(LogDisplayMode::Hex));
+        QVERIFY(model->getText(1).contains(QStringLiteral("55 F0 F0 00 F8")));
+        page.setReceiveDisplayMode(static_cast<int>(LogDisplayMode::Text));
+        QVERIFY(model->getText(1).endsWith(expected));
+    }
+
+    void escapedTextPreservesValidUtf8AndEscapesIncompleteBytes()
+    {
+        const QByteArray raw = QStringLiteral("启动🙂").toUtf8() + QByteArray::fromHex("7FC2A2F09F");
+        QCOMPARE(LogParser::decodeEscapedText(raw), QStringLiteral("启动🙂\\7F¢\\F0\\9F"));
+    }
+
+    void smartTextModeRendersBinaryAsCompactHex()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        const QByteArray frame = QByteArray::fromHex("4F524550160090000A005A5A4C39");
+        receive(page, frame.left(6));
+        receive(page, frame.mid(6));
+
+        QTRY_COMPARE_WITH_TIMEOUT(page.bufferSize(), 1, 300);
+        auto* model = qobject_cast<LogListModel*>(page.logModel());
+        QVERIFY(model);
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 1, 300);
+        const QString display = model->getText(0);
+        QVERIFY(display.contains(QStringLiteral("RX")));
+        QVERIFY(display.contains(QStringLiteral("4F 52 45 50 16 00 90")));
+        QVERIFY(!display.contains(QChar::ReplacementCharacter));
+        QVERIFY(!display.contains('|'));
+    }
+
+    void hexDisplayKeepsTimestampAndDirection()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        page.setReceiveDisplayMode(static_cast<int>(LogDisplayMode::Hex));
+        receive(page, QByteArray::fromHex("01020304"));
+
+        auto* model = qobject_cast<LogListModel*>(page.logModel());
+        QVERIFY(model);
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 1, 300);
+        const QString display = model->getText(0);
+        QVERIFY(display.startsWith('['));
+        QVERIFY(display.contains(QStringLiteral("] RX  01 02 03 04")));
+        QVERIFY(!display.contains(QStringLiteral("00000000")));
+    }
+
+    void rangeCopyAndSearchUseDisplayedText()
+    {
+        LogListModel model;
+        LogEntry first(QStringLiteral("10:00:00.000"), QStringLiteral("INFO"),
+                       QStringLiteral("USB device ready"), QByteArray("USB device ready"),
+                       QStringLiteral("COM9"));
+        LogEntry second(QStringLiteral("10:00:00.010"), QStringLiteral("ERROR"),
+                        QStringLiteral("USB timeout"), QByteArray("USB timeout"),
+                        QStringLiteral("COM9"));
+        model.appendBatch({first, second});
+
+        const QVariantList matches = model.findMatches(QStringLiteral("USB"));
+        QCOMPARE(matches.size(), 2);
+        const QString copied = model.getRangeText(0, 15, 1, 18);
+        QVERIFY(copied.contains(QStringLiteral("USB")));
+        QVERIFY(copied.contains('\n'));
+    }
+
+    void timestampToggleKeepsBracketedTextAndSelectionOffsets()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        receive(page, QByteArray("ready\r\n"));
+
+        auto* model = qobject_cast<LogListModel*>(page.logModel());
+        QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 1, 300);
+        const QModelIndex row = model->index(0, 0);
+        const QString prefix = QStringLiteral("[%1] ")
+            .arg(model->data(row, LogListModel::TimestampRole).toString());
+        QVERIFY(model->getText(0).startsWith(prefix));
+        QVERIFY(model->data(row, LogListModel::HtmlDisplayRole).toString().contains(prefix));
+        const int offset = model->findMatches(QStringLiteral("ready")).first().toMap()["start"].toInt();
+        QVERIFY(offset >= prefix.size());
+
+        page.setShowTimestamp(false);
+        const auto match = model->findMatches(QStringLiteral("ready")).first().toMap();
+        QCOMPARE(offset - match["start"].toInt(), prefix.size());
+        QVERIFY(!model->data(row, LogListModel::PlainDisplayRole).toString().contains(prefix));
+    }
+
+    void lightThemeUsesHighContrastContentAndDistinctTimestamp()
+    {
+        LogListModel model;
+        model.setDarkTheme(false);
+        LogEntry entry(QStringLiteral("15:31:51.957"), QStringLiteral("RX"),
+                       QStringLiteral("device ready"), QByteArray("device ready"),
+                       QStringLiteral("COM9"));
+        model.appendBatch({entry});
+
+        const QModelIndex first = model.index(0, 0);
+        QCOMPARE(model.data(first, LogListModel::ColorRole).toString(),
+                 QStringLiteral("#0550AE"));
+        const QString html = model.data(first, LogListModel::HtmlDisplayRole).toString();
+        QVERIFY(html.contains(QStringLiteral("color:#4B5563")));
+        QVERIFY(html.contains(QStringLiteral("color:#0550AE")));
+    }
+
+    void customLogFontColorPreservesTimestampAndHighlights()
+    {
+        LogListModel model;
+        const LogEntry entry(QStringLiteral("15:31:51.957"), QStringLiteral("RX"),
+                             QStringLiteral("device ready"), QByteArray("device ready"),
+                             QStringLiteral("COM9"));
+        model.appendBatch({entry});
+        const QModelIndex first = model.index(0, 0);
+        const auto role = [&] { return model.data(first, LogListModel::HtmlDisplayRole).toString(); };
+        const QString originalColor = model.data(first, LogListModel::ColorRole).toString();
+        model.setHighlightRules(QVariantList{QVariantMap{
+            {"pattern", QStringLiteral("ready")}, {"color", QStringLiteral("#F3C783")}
+        }});
+
+        model.setLogFontColor(QStringLiteral("#A9E3BF"));
+        QVERIFY(role().contains(QStringLiteral("color:#99ADC3;\">[15:31:51.957] ")));
+        QVERIFY(role().contains(QStringLiteral("color:#a9e3bf;\">device ")));
+        QVERIFY(role().contains(QStringLiteral("color:#F3C783;\">ready")));
+        QCOMPARE(model.getText(0), QStringLiteral("[15:31:51.957] device ready"));
+
+        model.setDarkTheme(false);
+        QVERIFY(role().contains(QStringLiteral("color:#4B5563;\">[15:31:51.957] ")));
+        QVERIFY(role().contains(QStringLiteral("color:#a9e3bf;\">device ")));
+        model.setDarkTheme(true);
+        model.setLogFontColor(QString());
+        QCOMPARE(model.data(first, LogListModel::ColorRole).toString(), originalColor);
+    }
+
+    void binaryTxUsesTheUnifiedLogPath()
+    {
+        SerialTabPage page;
+        page.setPortName(QStringLiteral("COM9"));
+        page.appendTxEntry(QByteArray::fromHex("AA000AFF55"));
+
+        QCOMPARE(page.bufferSize(), 1);
+        const QJsonObject entry = page.getRecentLogs(1).first().toObject();
+        QCOMPARE(entry["level"].toString(), QStringLiteral("TX"));
+        QCOMPARE(entry["raw_hex"].toString(), QStringLiteral("AA 00 0A FF 55"));
+        QCOMPARE(entry["port"].toString(), QStringLiteral("COM9"));
+    }
+};
+
+QTEST_GUILESS_MAIN(SerialLogTests)
+#include "serial_log_tests.moc"
