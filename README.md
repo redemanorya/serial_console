@@ -1,5 +1,5 @@
 # 串口调试平台 — 嵌入式串口调试
-对应skill.md见仓库：
+对应skill.md见仓库：https://github.com/redemanorya/serial_console_skill.git
 
 ## GUI / CLI 分工原则
 
