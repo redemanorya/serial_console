@@ -1,44 +1,51 @@
-; 串口调试平台 - Inno Setup 安装脚本
-; 用法: 完成 package.sh 后，在 deploy 目录运行 ISCC emberInter.iss
+﻿; 串口调试平台 Windows x64 安装脚本。通过 build-installer.ps1 传入版本和载荷目录。
 
-#define MyAppName "串口调试平台"
-#define MyAppCnName "串口调试平台"
-#define MyAppVersion "2.0.0-rc2"
+#ifndef ReleaseVersion
+#error Missing ReleaseVersion. Use build-installer.ps1.
+#endif
+#ifndef PayloadDir
+#error Missing PayloadDir. Use build-installer.ps1.
+#endif
+
+#define MyAppName "serial console"
 #define MyAppPublisher "EmberInter"
 #define MyAppExeName "serial-monitor.exe"
 
 [Setup]
 AppId={{B8F7A3D2-9C4E-4A1B-8F6D-3E2C5A7B9D1F}
 AppName={#MyAppName}
-AppVersion={#MyAppVersion}
+AppVersion={#ReleaseVersion}
 AppPublisher={#MyAppPublisher}
-; 保留旧安装目录以支持原位升级并沿用现有配置。
-DefaultDirName={commonpf32}\EmberInterDebugTool
-DefaultGroupName=串口调试平台
-AllowNoIcons=yes
+DefaultDirName={autopf}\serial_console
+DefaultGroupName={#MyAppName}
+PrivilegesRequired=lowest
+MinVersion=10.0
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+DisableProgramGroupPage=yes
+CloseApplications=yes
+RestartApplications=no
 OutputDir=..\dist
-OutputBaseFilename=SerialDebugPlatform-Setup-{#MyAppVersion}
+OutputBaseFilename=SerialDebugPlatform-v{#ReleaseVersion}-Windows-x64-Setup
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
-PrivilegesRequired=admin
-DisableProgramGroupPage=yes
 SetupIconFile=..\resources\icons\app.ico
-UninstallDisplayIcon={app}\serial-monitor.exe
+UninstallDisplayName={#MyAppName}
+UninstallDisplayIcon={app}\{#MyAppExeName}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式:"; Flags: checkedonce
+Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
 
 [Files]
-Source: "..\dist\SerialDebugPlatform-v2.0.0-rc1-Windows-x64-LogColor\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\串口调试平台 (GUI)"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
-Name: "{group}\串口调试平台 (CLI)"; Filename: "{app}\serial-monitor-cli.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\串口调试平台"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "启动 串口调试平台"; Flags: nowait postinstall skipifsilent shellexec
+Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent

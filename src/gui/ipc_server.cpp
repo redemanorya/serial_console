@@ -1,6 +1,7 @@
 #include "ipc_server.h"
 #include "ipc_protocol.h"
 #include "serial_engine.h"
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -184,7 +185,7 @@ void IPCServer::onNewConnection()
         emit clientConnected(clientId);
 
         QJsonObject welcomePayload;
-        welcomePayload["server_version"] = "2.0.0-rc1";
+        welcomePayload["server_version"] = QCoreApplication::applicationVersion();
         QByteArray welcome = IpcProtocol::buildMessage("welcome", welcomePayload);
         sendToClient(client, welcome);
     }

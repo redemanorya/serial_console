@@ -125,14 +125,17 @@ bool AppCore::isPortUsed(const QString& port) const
 
 void AppCore::refreshSerialPorts()
 {
-    QStringList ports;
+    QStringList detectedPorts;
+    QStringList freePorts;
     for (const auto& info : QSerialPortInfo::availablePorts()) {
-        if (!isPortUsed(info.portName())) {
-            ports.append(info.portName());
-        }
+        const auto portName = info.portName();
+        detectedPorts.append(portName);
+        if (!isPortUsed(portName))
+            freePorts.append(portName);
     }
-    if (availablePorts_ != ports) {
-        availablePorts_ = ports;
+    savedPortModel_.setAvailableSerialPorts(detectedPorts);
+    if (availablePorts_ != freePorts) {
+        availablePorts_ = freePorts;
         emit availableSerialPortsChanged();
     }
 }
@@ -181,6 +184,8 @@ void AppCore::addTab(TabPage* page)
     if (page->tabType() == TabType::Serial) {
         auto* sp = qobject_cast<SerialTabPage*>(page);
         if (sp) {
+            const auto& display = ConfigManager::instance().config().display;
+            sp->applyLogSettings(display.bufferSize, display.autoScroll);
             connect(sp, &SerialTabPage::logEntryCreated, this,
                     [this](const LogEntry& entry) {
                 if (ipcServer_) ipcServer_->broadcastLog(entry, TabType::Serial);
@@ -291,16 +296,15 @@ int AppCore::indexOfTabPage(QObject* page) const
     return -1;
 }
 
-void AppCore::createConnection()
+void AppCore::createConnection(int initialPage)
 {
     refreshSerialPorts();
-    emit wizardRequested();
+    emit wizardRequested(initialPage);
 }
 
 void AppCore::showWizard()
 {
-    refreshSerialPorts();
-    emit wizardRequested();
+    createConnection();
 }
 
 void AppCore::confirmConnection(const QJsonObject& params)
@@ -678,51 +682,58 @@ QString AppCore::logFontColor() const
     return normalizedLogFontColor(ConfigManager::instance().config().display.logFontColor);
 }
 
-void AppCore::saveSettings(int fontSize, int maxLogLines, bool autoScroll,
-                          const QString& fontColor)
+bool AppCore::saveSettings(const QVariantMap& settings)
 {
-    auto& cfg = ConfigManager::instance().config();
-    const QString previousColor = logFontColor();
-    cfg.display.fontSize = fontSize;
-    cfg.display.bufferSize = maxLogLines;
-    cfg.display.autoScroll = autoScroll;
-    cfg.display.logFontColor = normalizedLogFontColor(fontColor);
-    ConfigManager::instance().save();
-    if (previousColor != cfg.display.logFontColor)
+    auto& manager = ConfigManager::instance();
+    auto& display = manager.config().display;
+    const DisplayConfig previous = display;
+    const QString theme = settings.value("theme", display.theme).toString();
+    const QString format = settings.value("exportFormat", display.exportFormat).toString();
+    display.theme = theme == "light" ? "light" : "dark";
+    display.fontSize = qBound(10, settings.value("fontSize", display.fontSize).toInt(), 18);
+    display.bufferSize = qBound(100, settings.value("maxLogLines", display.bufferSize).toInt(), 1000000);
+    display.autoScroll = settings.value("autoScroll", display.autoScroll).toBool();
+    display.logFontColor = normalizedLogFontColor(settings.value("logFontColor", display.logFontColor).toString());
+    display.autoCheckUpdate = settings.value("autoCheckUpdate", display.autoCheckUpdate).toBool();
+    display.exportFormat = format == "text" ? "text" : "json";
+    if (!manager.save()) {
+        display = previous;
+        return false;
+    }
+
+    for (int i = 0; i < tabModel_.count(); ++i) {
+        if (auto* page = qobject_cast<SerialTabPage*>(tabModel_.tabAt(i)))
+            page->applyLogSettings(display.bufferSize, display.autoScroll);
+    }
+    if (normalizedLogFontColor(previous.logFontColor) != display.logFontColor)
         emit logFontColorChanged();
-    spdlog::info("Settings saved: fontSize={}, maxLogLines={}, autoScroll={}",
-                 fontSize, maxLogLines, autoScroll);
+    return true;
 }
 
-QVariantMap AppCore::loadSettings()
+static QVariantMap settingsMap(const DisplayConfig& display)
 {
-    auto& cfg = ConfigManager::instance().config();
-    QVariantMap map;
-    map["fontSize"] = cfg.display.fontSize;
-    map["maxLogLines"] = cfg.display.bufferSize;
-    map["autoScroll"] = cfg.display.autoScroll;
-    map["hexMode"] = cfg.display.hexMode;
-    map["showTimestamp"] = cfg.display.showTimestamp;
-    map["autoReconnect"] = cfg.display.autoReconnect;
-    map["autoCheckUpdate"] = cfg.display.autoCheckUpdate;
-    map["exportFormat"] = cfg.display.exportFormat;
-    return map;
+    return {
+        {"theme", display.theme},
+        {"fontSize", display.fontSize},
+        {"logFontColor", normalizedLogFontColor(display.logFontColor)},
+        {"maxLogLines", qBound(100, display.bufferSize, 1000000)},
+        {"autoScroll", display.autoScroll},
+        {"hexMode", display.hexMode},
+        {"showTimestamp", display.showTimestamp},
+        {"autoReconnect", display.autoReconnect},
+        {"autoCheckUpdate", display.autoCheckUpdate},
+        {"exportFormat", display.exportFormat}
+    };
 }
 
-void AppCore::saveExportFormat(const QString& format)
+QVariantMap AppCore::loadSettings() const
 {
-    auto& cfg = ConfigManager::instance().config();
-    cfg.display.exportFormat = format;
-    ConfigManager::instance().save();
-    spdlog::info("Export format saved: {}", format.toStdString());
+    return settingsMap(ConfigManager::instance().config().display);
 }
 
-void AppCore::saveAutoCheckUpdate(bool enabled)
+QVariantMap AppCore::defaultSettings() const
 {
-    auto& cfg = ConfigManager::instance().config();
-    cfg.display.autoCheckUpdate = enabled;
-    ConfigManager::instance().save();
-    spdlog::info("Auto check update: {}", enabled);
+    return settingsMap(DisplayConfig{});
 }
 
 QString AppCore::currentVersion() const

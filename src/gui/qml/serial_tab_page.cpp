@@ -613,8 +613,23 @@ void SerialTabPage::setShowTimestamp(bool show)
 
 void SerialTabPage::setAutoScroll(bool enabled)
 {
+    if (autoScroll_ == enabled) return;
     autoScroll_ = enabled;
     emit autoScrollChanged();
+}
+
+void SerialTabPage::applyLogSettings(int maxLines, bool autoScroll)
+{
+    setAutoScroll(autoScroll);
+    const int limit = qBound(100, maxLines, 1000000);
+    const int previousLimit = logBuffer_.maxSize();
+    if (limit == previousLimit) return;
+
+    if (!paused_) flushPending();
+    logBuffer_.setMaxSize(limit);
+    logModel_.setMaxEntries(limit);
+    if (!paused_ && limit < previousLimit && !filter_.isEmpty())
+        rebuildModel();
 }
 
 void SerialTabPage::clearLogs()

@@ -116,52 +116,15 @@ int main(int argc, char* argv[])
 
     QQmlApplicationEngine engine;
 
-    // QML 导入路径: 始终注册 qrc 路径 + 开发模式文件系统路径
+    // QML 与 AppCore 必须来自同一次构建。工作目录可能指向另一个版本的源码。
     engine.addImportPath("qrc:/qml");
-
-    QString qmlMainPath = "qrc:/qml/main.qml";
-    bool useQrc = true;
-
-    // 开发模式: 如果文件系统存在 QML 源码，也添加文件系统导入路径
-    QString fsQmlDir = QDir::currentPath() + "/src/gui/qml";
-    if (!QDir(fsQmlDir).exists())
-        fsQmlDir = QDir::cleanPath(
-            QCoreApplication::applicationDirPath() + "/../../src/gui/qml");
-    if (QDir(fsQmlDir).exists()) {
-        engine.addImportPath(fsQmlDir);
-        spdlog::info("Also registered filesystem QML path: {}", fsQmlDir.toStdString());
-    }
-
-    // 如果文件系统 main.qml 存在, 优先使用 (开发模式)
-    {
-        QString fsMainPath = QDir::currentPath() + "/src/gui/qml/main.qml";
-        if (!QFile::exists(fsMainPath))
-            fsMainPath = QDir::cleanPath(
-                QCoreApplication::applicationDirPath() + "/../../src/gui/qml/main.qml");
-        if (QFile::exists(fsMainPath)) {
-            qmlMainPath = fsMainPath;
-            useQrc = false;
-            spdlog::info("Loading QML from filesystem: {}", qmlMainPath.toStdString());
-        } else {
-            spdlog::info("Loading QML from Qt Resource System");
-        }
-    }
-
-    // 添加 EmberDesign 文件系统路径 (如果存在)
-    {
-        QString emberFs = QDir::currentPath() + "/src/gui/qml/EmberDesign";
-        if (!QDir(emberFs).exists())
-            emberFs = QDir::cleanPath(
-                QCoreApplication::applicationDirPath() + "/../../src/gui/qml/EmberDesign");
-        if (QDir(emberFs).exists())
-            engine.addImportPath(emberFs);
-    }
 
     appCore.init(&engine);
 
     engine.rootContext()->setContextProperty("appCore", &appCore);
 
-    engine.load(useQrc ? QUrl(qmlMainPath) : QUrl::fromLocalFile(qmlMainPath));
+    spdlog::info("Loading QML from Qt Resource System");
+    engine.load(QUrl(QStringLiteral("qrc:/qml/main.qml")));
 
     if (engine.rootObjects().isEmpty()) {
         spdlog::error("Failed to load QML");

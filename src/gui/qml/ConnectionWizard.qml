@@ -4,19 +4,14 @@ import QtQuick.Layouts
 import EmberDesign 1.0
 
 /// 新建会话连接向导 — 串口 / 终端 / SSH 三页
-Popup {
+ResizablePopup {
     id: root
-    width: 480; height: 440
-    x: (root.parent.width - width) / 2
-    y: (root.parent.height - height) / 2
-    modal: true; closePolicy: Popup.CloseOnEscape; padding: 0
-
-    background: Rectangle {
-        color: DesignSystem.bgSecondary; radius: DesignSystem.radiusLg
-        border.width: 1; border.color: DesignSystem.border
-    }
+    objectName: "connectionWizard"
+    title: "新建会话"
+    defaultHeight: 460
 
     // ── 向导状态 ──
+    property int    initialPage: 0
     property int    currentPage: 0
     property string wizardName: ""
     property string wizardSerialPort: ""
@@ -30,61 +25,34 @@ Popup {
     property string wizardSshUser: ""
     property string wizardSshPassword: ""
 
+    function openAt(page) {
+        if (root.visible) return
+        initialPage = (page === 1 || page === 2) ? page : 0
+        root.open()
+    }
+
     function resetWizard() {
-        currentPage = 0; wizardName = ""; wizardSerialPort = ""
+        currentPage = initialPage; wizardName = ""; wizardSerialPort = ""
         wizardBaud = "115200"; wizardDataBits = 8; wizardParity = 0; wizardStopBits = 1
         wizardShell = Qt.platform.os === "windows" ? "cmd.exe" : ""; wizardSshHost = ""; wizardSshPort = "22"
         wizardSshUser = ""; wizardSshPassword = ""
     }
 
-    onOpened: resetWizard()
+    onAboutToShow: {
+        resetWizard()
+        initialPage = 0
+        wizardScroll.contentY = 0
+    }
+
+    onCurrentPageChanged: wizardScroll.contentY = 0
 
     ColumnLayout {
         anchors.fill: parent; spacing: 0
 
-        // ── 标题栏 (h=48) ──
-        Rectangle {
-            Layout.fillWidth: true; Layout.preferredHeight: 48
-            color: DesignSystem.bgSecondary
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: DesignSystem.spaceLg
-                anchors.rightMargin: DesignSystem.spaceLg
-
-                Text {
-                    text: "新建会话"; color: DesignSystem.textPrimary
-                    font.family: DesignSystem.fontHead
-                    font.pixelSize: DesignSystem.fontSize2xl
-                    font.weight: DesignSystem.fontWeightMedium
-                }
-                Item { Layout.fillWidth: true }
-
-                // 关闭按钮
-                Rectangle {
-                    width: 28; height: 28; radius: DesignSystem.radiusSm
-                    color: DesignSystem.bgTertiary
-                    Text {
-                        anchors.centerIn: parent
-                        text: DesignSystem.iconClose
-                        color: DesignSystem.textSecondary
-                        font.pixelSize: DesignSystem.fontSizeMd
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.close()
-                    }
-                }
-            }
-        }
-
-        Rectangle { Layout.fillWidth: true; height: 1; color: DesignSystem.border }
-
         // ── 类型选择 (h=40) ──
         RowLayout {
             Layout.fillWidth: true; Layout.preferredHeight: 40
+            Layout.fillHeight: false
             Layout.leftMargin: DesignSystem.spaceSm; Layout.rightMargin: DesignSystem.spaceSm
             spacing: DesignSystem.spaceSm
 
@@ -106,19 +74,144 @@ Popup {
         }
 
         Rectangle {
-            Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
-            height: 1; color: DesignSystem.border
+            Layout.fillWidth: true
+            Layout.leftMargin: DesignSystem.spaceMd
+            Layout.rightMargin: DesignSystem.spaceMd
+            Layout.preferredHeight: 1
+            color: DesignSystem.border
         }
 
-        // ── 页面内容 ──
+        Flickable {
+            id: wizardScroll
+            objectName: "wizardScroll"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: wizardForm.height + 2 * DesignSystem.spaceMd
+
+            ScrollBar.vertical: ScrollBar {
+                policy: ScrollBar.AsNeeded
+                contentItem: Rectangle {
+                    implicitWidth: 6
+                    radius: 3
+                    color: DesignSystem.border
+                }
+            }
+
+            Loader {
+                id: wizardForm
+                x: DesignSystem.spaceMd
+                y: DesignSystem.spaceMd
+                width: wizardScroll.width - 2 * x
+                height: item ? item.pageHeight : 0
+                active: root.visible
+                sourceComponent: formPages
+            }
+        }
+
+        // ── 底部按钮 ──
+        Rectangle {
+            Layout.fillWidth: true; Layout.preferredHeight: 50
+            color: DesignSystem.bgSecondary
+
+            Rectangle {
+                anchors.top: parent.top; width: parent.width; height: 1
+                color: DesignSystem.border
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: DesignSystem.spaceMd
+                anchors.rightMargin: DesignSystem.spaceMd
+                spacing: DesignSystem.spaceMd
+
+                Item { Layout.fillWidth: true }
+
+                // 取消
+                Rectangle {
+                    width: 72; height: 32; radius: DesignSystem.radiusMd
+                    color: cancelHover.containsMouse ? DesignSystem.hover : "transparent"
+                    border.width: 1; border.color: DesignSystem.border
+                    Text {
+                        anchors.centerIn: parent
+                        text: "取消"
+                        color: DesignSystem.textSecondary
+                        font.family: DesignSystem.fontBody
+                        font.pixelSize: DesignSystem.fontSizeLg
+                    }
+                    MouseArea {
+                        id: cancelHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.close()
+                    }
+                }
+
+                // 创建会话
+                Rectangle {
+                    width: 96; height: 32; radius: DesignSystem.radiusMd
+
+                    property bool canCreate: {
+                        if (root.currentPage === 0) return root.wizardSerialPort !== ""
+                        if (root.currentPage === 2) return root.wizardSshHost !== ""
+                        return true
+                    }
+
+                    color: createHover.containsMouse ? DesignSystem.accentHover : DesignSystem.accent
+                    opacity: canCreate ? 1.0 : 0.4
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "创建会话"; color: DesignSystem.textInverse
+                        font.family: DesignSystem.fontBody
+                        font.pixelSize: DesignSystem.fontSizeLg
+                        font.weight: DesignSystem.fontWeightMedium
+                    }
+                    MouseArea {
+                        id: createHover; anchors.fill: parent
+                        hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        enabled: parent.canCreate
+                        onClicked: {
+                            var p = {}
+                            if (root.currentPage === 0) {
+                                p["type"] = "serial"; p["port"] = root.wizardSerialPort
+                                p["baud"] = parseInt(root.wizardBaud) || 115200
+                                p["data_bits"] = root.wizardDataBits
+                                p["parity"] = root.wizardParity
+                                p["stop_bits"] = root.wizardStopBits
+                            } else if (root.currentPage === 1) {
+                                p["type"] = "terminal"; p["shell"] = root.wizardShell
+                            } else if (root.currentPage === 2) {
+                                p["type"] = "ssh"; p["host"] = root.wizardSshHost
+                                p["ssh_port"] = parseInt(root.wizardSshPort) || 22
+                                p["user"] = root.wizardSshUser
+                                p["password"] = root.wizardSshPassword
+                            }
+                            p["name"] = root.wizardName
+                            appCore.confirmConnection(p)
+                            root.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: formPages
+
+        // 每次打开向导都会重新创建表单，输入值和下拉选项一起恢复默认。
         StackLayout {
-            id: wizardStack
-            Layout.fillWidth: true; Layout.fillHeight: true
-            Layout.topMargin: 8; Layout.margins: 20
+            objectName: "wizardPages"
             currentIndex: root.currentPage
+            readonly property real pageHeight: [serialPage, terminalPage, sshPage][root.currentPage].implicitHeight
 
             // ── 页0: 串口 ──
             ColumnLayout {
+                id: serialPage
                 spacing: DesignSystem.spaceSm; Layout.fillWidth: true
 
                 WizardField {
@@ -193,6 +286,7 @@ Popup {
                                 anchors.fill: parent
                                 visible: baudComboWiz.currentIndex === baudComboWiz.count - 1
                                 placeholderText: "输入波特率..."
+                                placeholderTextColor: DesignSystem.textSecondary
                                 color: DesignSystem.textPrimary
                                 font.family: DesignSystem.fontBody; font.pixelSize: DesignSystem.fontSizeLg
                                 verticalAlignment: TextInput.AlignVCenter
@@ -291,6 +385,7 @@ Popup {
 
             // ── 页1: 终端 ──
             ColumnLayout {
+                id: terminalPage
                 spacing: DesignSystem.spaceSm; Layout.fillWidth: true
 
                 WizardField {
@@ -331,8 +426,6 @@ Popup {
                     }
                 }
 
-                Item { Layout.fillHeight: true }
-
                 RowLayout { spacing: 6
                     Text { text: DesignSystem.iconInfo; color: DesignSystem.accent; font.pixelSize: DesignSystem.fontSizeMd }
                     Text {
@@ -346,6 +439,7 @@ Popup {
 
             // ── 页2: SSH ──
             ColumnLayout {
+                id: sshPage
                 spacing: DesignSystem.spaceSm; Layout.fillWidth: true
 
                 WizardField {
@@ -375,8 +469,6 @@ Popup {
                     onFieldText: (t) => root.wizardSshPassword = t
                 }
 
-                Item { Layout.fillHeight: true }
-
                 RowLayout { spacing: 6
                     Text { text: DesignSystem.iconWarning; color: DesignSystem.warning; font.pixelSize: DesignSystem.fontSizeMd }
                     Text {
@@ -389,93 +481,6 @@ Popup {
             }
         }
 
-        // ── 底部按钮 ──
-        Rectangle {
-            Layout.fillWidth: true; Layout.preferredHeight: 56
-            color: DesignSystem.bgSecondary
-
-            Rectangle {
-                anchors.top: parent.top; width: parent.width; height: 1
-                color: DesignSystem.border
-            }
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: DesignSystem.spaceLg
-                anchors.rightMargin: DesignSystem.spaceLg
-                spacing: DesignSystem.spaceMd
-
-                Item { Layout.fillWidth: true }
-
-                // 取消
-                Rectangle {
-                    width: 72; height: 32; radius: DesignSystem.radiusMd
-                    color: cancelHover.containsMouse ? DesignSystem.hover : "transparent"
-                    border.width: 1; border.color: DesignSystem.border
-                    Text {
-                        anchors.centerIn: parent
-                        text: "取消"
-                        color: DesignSystem.textSecondary
-                        font.family: DesignSystem.fontBody
-                        font.pixelSize: DesignSystem.fontSizeLg
-                    }
-                    MouseArea {
-                        id: cancelHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.close()
-                    }
-                }
-
-                // 创建会话
-                Rectangle {
-                    width: 96; height: 32; radius: DesignSystem.radiusMd
-
-                    property bool canCreate: {
-                        if (root.currentPage === 0) return root.wizardSerialPort !== ""
-                        if (root.currentPage === 2) return root.wizardSshHost !== ""
-                        return true
-                    }
-
-                    color: createHover.containsMouse ? DesignSystem.accentHover : DesignSystem.accent
-                    opacity: canCreate ? 1.0 : 0.4
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "创建会话"; color: DesignSystem.textInverse
-                        font.family: DesignSystem.fontBody
-                        font.pixelSize: DesignSystem.fontSizeLg
-                        font.weight: DesignSystem.fontWeightMedium
-                    }
-                    MouseArea {
-                        id: createHover; anchors.fill: parent
-                        hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        enabled: parent.canCreate
-                        onClicked: {
-                            var p = {}
-                            if (root.currentPage === 0) {
-                                p["type"] = "serial"; p["port"] = root.wizardSerialPort
-                                p["baud"] = parseInt(root.wizardBaud) || 115200
-                                p["data_bits"] = root.wizardDataBits
-                                p["parity"] = root.wizardParity
-                                p["stop_bits"] = root.wizardStopBits
-                            } else if (root.currentPage === 1) {
-                                p["type"] = "terminal"; p["shell"] = root.wizardShell
-                            } else if (root.currentPage === 2) {
-                                p["type"] = "ssh"; p["host"] = root.wizardSshHost
-                                p["ssh_port"] = parseInt(root.wizardSshPort) || 22
-                                p["user"] = root.wizardSshUser
-                                p["password"] = root.wizardSshPassword
-                            }
-                            p["name"] = root.wizardName
-                            appCore.confirmConnection(p)
-                            root.close()
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // ═══════════════════════════════════════════════
@@ -508,7 +513,7 @@ Popup {
                 color: parent.parent.checked ? DesignSystem.textInverse : DesignSystem.textSecondary
                 font.family: DesignSystem.fontBody
                 font.pixelSize: DesignSystem.fontSizeLg
-                font.weight: checked ? DesignSystem.fontWeightMedium : DesignSystem.fontWeightNormal
+                font.weight: parent.parent.checked ? DesignSystem.fontWeightMedium : DesignSystem.fontWeightNormal
             }
         }
         MouseArea {
@@ -531,6 +536,7 @@ Popup {
         TextField {
             Layout.fillWidth: true; Layout.preferredHeight: 32
             placeholderText: placeholder
+            placeholderTextColor: DesignSystem.textSecondary
             color: DesignSystem.textPrimary
             font.family: DesignSystem.fontBody; font.pixelSize: DesignSystem.fontSizeLg
             background: Rectangle {

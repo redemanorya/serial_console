@@ -1,6 +1,12 @@
 # 串口调试平台 — 嵌入式串口调试
 对应skill.md见仓库：https://github.com/redemanorya/serial_console_skill.git
 
+## 下载和更新
+
+Windows x64 可以在发布页下载安装包 `*-Setup.exe` 或便携包 `*-Windows-x64.zip`。两个包均附 SHA-256 文件。安装版可运行新版安装包覆盖更新，便携版可解压 ZIP 后从同一目录启动 GUI 和 CLI。 [GitHub Releases](https://github.com/redemanorya/serial_console/releases)
+
+应用内「工具 → 设置 → 检查更新」会提示可用版本并提供发布页入口。
+
 ## GUI / CLI 分工原则
 
 | 职责 | GUI | CLI |
@@ -15,7 +21,7 @@
 
 > **原则**: GUI 是给开发者看的，CLI 是给 AI agent用的。所有自动化操作必须走 CLI。
 
-## 高级功能 (v2.0.0-rc2)
+## 高级功能
 
 ### 自定义波特率
 
@@ -93,7 +99,7 @@ TAB_IDX=$("$CLI" --json --create-terminal bash | jq '.data.tab_index')
 | 项目 | 值 |
 |------|-----|
 | 工具名称 | 串口调试平台 |
-| 版本 | 2.0.0-rc1 |
+| 版本 | 2.0.0-rc3 |
 | 平台 | Windows 10 x64+ |
-| 运行时 | Qt 6.11, MSYS2 UCRT64 |
+| 运行时 | Windows 发布包内置 Qt 6 |
 | IPC 名称 | `serial_monitor_ipc` |

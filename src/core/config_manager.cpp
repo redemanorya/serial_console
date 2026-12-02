@@ -2,6 +2,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -52,6 +53,7 @@ bool ConfigManager::load(const QString& path)
     }
 
     QJsonObject root = doc.object();
+    config_ = AppConfig();
 
     config_.port = root["port"].toString();
     config_.baudrate = root["baudrate"].toInt(115200);
@@ -243,15 +245,18 @@ bool ConfigManager::save(const QString& path)
 
     QDir().mkpath(QFileInfo(configPath_).absolutePath());
 
-    QFile file(configPath_);
+    QSaveFile file(configPath_);
     if (!file.open(QIODevice::WriteOnly)) {
         spdlog::error("Cannot write config file: {}", configPath_.toStdString());
         return false;
     }
 
-    QJsonDocument doc(root);
-    file.write(doc.toJson(QJsonDocument::Indented));
-    file.close();
+    const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (file.write(data) != data.size() || !file.commit()) {
+        spdlog::error("Cannot save config file {}: {}", configPath_.toStdString(),
+                      file.errorString().toStdString());
+        return false;
+    }
 
     spdlog::info("Config saved to {}", configPath_.toStdString());
     return true;

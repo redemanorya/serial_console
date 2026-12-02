@@ -26,6 +26,10 @@ target_link_libraries(serial-monitor-cli PRIVATE
     Qt6::Network
 )
 
+target_compile_definitions(serial-monitor-cli PRIVATE
+    SERIAL_APP_VERSION="${SERIAL_APP_VERSION}"
+)
+
 if(WIN32)
     set_target_properties(serial-monitor-cli PROPERTIES
         WIN32_EXECUTABLE FALSE

@@ -16,6 +16,15 @@ QtObject {
         theme = (t === 1) ? 1 : 0
     }
 
+    function fontSizeIndex(fontSize) {
+        return Math.max(0, Math.min(4, Math.ceil(((fontSize || 12) - 10) / 2)))
+    }
+
+    function applyAppearance(themeName, fontSize) {
+        setTheme(themeName === "light" ? 1 : 0)
+        fontScale = fontSizeIndex(fontSize) - 1
+    }
+
     // ═══════════════════════════════════════════════
     // 色彩系统 (根据主题动态切换)
     // ═══════════════════════════════════════════════
@@ -88,6 +97,7 @@ QtObject {
 
     // 可调字体大小 (由设置对话框控制)
     property int fontScale: 0  // 0=默认, 正数=放大, 负数=缩小
+    readonly property int logFontSize: 12 + fontScale * 2
     readonly property int fontSizeXs:  10 + fontScale
     readonly property int fontSizeSm:  11 + fontScale
     readonly property int fontSizeMd:  12 + fontScale

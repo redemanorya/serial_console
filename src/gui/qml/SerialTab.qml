@@ -49,7 +49,7 @@ Rectangle {
     FontMetrics {
         id: logMetrics
         font.family: DesignSystem.fontMono
-        font.pixelSize: DesignSystem.fontSizeMd
+        font.pixelSize: DesignSystem.logFontSize
     }
 
     function selectedText() {
@@ -389,7 +389,7 @@ Rectangle {
                     anchors.leftMargin: 8; anchors.rightMargin: 8
                     text: rowDelegate.renderedHtml
                     color: model.color
-                    font.family: DesignSystem.fontMono; font.pixelSize: DesignSystem.fontSizeMd
+                    font.family: DesignSystem.fontMono; font.pixelSize: DesignSystem.logFontSize
                     readOnly: true
                     selectByMouse: false
                     activeFocusOnPress: false

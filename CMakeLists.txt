@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EmberInterDebugTool VERSION 2.0.0 LANGUAGES CXX)
-set(serial_version_default "2.0.0-rc2")
+project(serial_console VERSION 2.0.0 LANGUAGES CXX)
+set(serial_version_default "2.0.0-rc3")
 set(serial_repository_default "redemanorya/serial_console")
 if("$ENV{GITHUB_ACTIONS}" STREQUAL "true")
     if("$ENV{GITHUB_REF_TYPE}" STREQUAL "tag")

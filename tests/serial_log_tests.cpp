@@ -1,5 +1,8 @@
 #include <QtTest>
 #include <QAbstractItemModel>
+#include <QDir>
+#include <QTemporaryDir>
+#include "config_manager.h"
 #include "log_exporter.h"
 #include "serial_tab_page.h"
 #include "release_update.h"
@@ -107,6 +110,53 @@ private slots:
                      QJsonArray{release("v2.0.0-rc10", true), release("v2.0.0-rc2", true)},
                      "2.0.0-rc1", "owner/serial_console", "-Windows-x64.zip")["latestVersion"].toString(),
                  QStringLiteral("v2.0.0-rc10"));
+    }
+
+    void displaySettingsSurviveReload()
+    {
+        QTemporaryDir directory(QDir::current().filePath("serial-console-settings-XXXXXX"));
+        QVERIFY2(directory.isValid(), qPrintable(directory.errorString()));
+        const auto path = directory.filePath("settings.json");
+        auto& manager = ConfigManager::instance();
+        manager.resetToDefault();
+        auto& display = manager.config().display;
+        display.theme = "light";
+        display.fontSize = 16;
+        display.logFontColor = "#37b9ad";
+        display.bufferSize = 750;
+        display.autoScroll = false;
+        display.autoCheckUpdate = false;
+        display.exportFormat = "text";
+        QVERIFY(manager.save(path));
+        manager.resetToDefault();
+        QVERIFY(manager.load(path));
+
+        const auto& restored = manager.config().display;
+        QCOMPARE(restored.theme, QStringLiteral("light"));
+        QCOMPARE(restored.fontSize, 16);
+        QCOMPARE(restored.logFontColor, QStringLiteral("#37b9ad"));
+        QCOMPARE(restored.bufferSize, 750);
+        QVERIFY(!restored.autoScroll);
+        QVERIFY(!restored.autoCheckUpdate);
+        QCOMPARE(restored.exportFormat, QStringLiteral("text"));
+        manager.resetToDefault();
+    }
+
+    void savedLogLimitsApplyToOpenSessions()
+    {
+        SerialTabPage page;
+        page.setReceiveDisplayMode(static_cast<int>(LogDisplayMode::Text));
+        QByteArray data;
+        for (int i = 0; i < 150; ++i)
+            data += "line " + QByteArray::number(i) + "\r\n";
+        receive(page, data);
+        QTRY_COMPARE_WITH_TIMEOUT(page.logModel_.rowCount(), 150, 500);
+
+        page.applyLogSettings(100, false);
+        QVERIFY(!page.autoScroll());
+        QCOMPARE(page.bufferSize(), 100);
+        QCOMPARE(page.logModel_.rowCount(), 100);
+        QVERIFY(page.logModel_.getText(0).endsWith(QStringLiteral("line 50")));
     }
 
     void rawModeDoesNotSplitEmbeddedNewline()

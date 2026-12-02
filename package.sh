@@ -7,9 +7,14 @@ PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$PROJECT_DIR/build}"
 BIN_DIR="$BUILD_DIR/bin"
 DIST_DIR="${DIST_DIR:-$PROJECT_DIR/dist}"
-VERSION="${VERSION:-2.0.0-rc2}"
+if [[ -z "${VERSION:-}" && -f "$BUILD_DIR/CMakeCache.txt" ]]; then
+    VERSION="$(sed -n 's/^SERIAL_APP_VERSION:STRING=//p' "$BUILD_DIR/CMakeCache.txt" | tr -d '\r')"
+fi
+if [[ -z "${VERSION:-}" ]]; then
+    VERSION="$(tr -d '\r' < "$PROJECT_DIR/CMakeLists.txt" | sed -n 's/^set(serial_version_default "\([^"]*\)")$/\1/p')"
+fi
 PKG_NAME="SerialDebugPlatform-v${VERSION}-Windows-x64"
-PORTABLE_DIR_NAME="${PORTABLE_DIR_NAME:-SerialDebugPlatform-v2.0.0-rc1-Windows-x64-LogColor}"
+PORTABLE_DIR_NAME="${PORTABLE_DIR_NAME:-${PKG_NAME}-LogColor}"
 if [[ ! "$PORTABLE_DIR_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ||
       ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]]; then
     echo "Invalid package directory or version" >&2

@@ -146,6 +146,7 @@ public:
     Q_INVOKABLE void updateConnParams(const QJsonObject& params);
 
     // 内部接口
+    void applyLogSettings(int maxLines, bool autoScroll);
     void setPortName(const QString& name);
     QJsonArray getRecentLogs(int count) const;
     int bufferSize() const { return logBuffer_.size(); }

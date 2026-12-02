@@ -105,7 +105,7 @@ int CLIApp::run(int argc, char* argv[])
     QCoreApplication app(argc, argv);
     app_ = &app;
     app.setApplicationName(QStringLiteral("串口调试平台 CLI"));
-    app.setApplicationVersion("2.0.0-rc1");
+    app.setApplicationVersion(QStringLiteral(SERIAL_APP_VERSION));
 
     QCommandLineParser parser;
     parser.setApplicationDescription("串口调试平台 CLI");
@@ -516,7 +516,8 @@ int CLIApp::startInteractive(const QString& port)
 
     QTextStream out(stdout);
     out << COLOR_CYAN << QString(60, '=') << COLOR_RESET << Qt::endl;
-    out << COLOR_CYAN << "  串口调试平台 v2.0.0-rc1" << COLOR_RESET << Qt::endl;
+    out << COLOR_CYAN << "  串口调试平台 v" << QCoreApplication::applicationVersion()
+        << COLOR_RESET << Qt::endl;
     out << COLOR_GRAY << "  Port: " << port << COLOR_RESET << Qt::endl;
     out << COLOR_CYAN << QString(60, '=') << COLOR_RESET << Qt::endl;
     out << Qt::endl;
@@ -1213,7 +1214,7 @@ void CLIApp::printHelp() const
 {
     QTextStream out(stdout);
     out << Qt::endl;
-    out << "串口调试平台 CLI v2.0.0-rc1" << Qt::endl;
+    out << "串口调试平台 CLI v" << QCoreApplication::applicationVersion() << Qt::endl;
     out << Qt::endl;
     out << "会话管理:" << Qt::endl;
     out << "  connect <port> [baud] - 连接串口" << Qt::endl;
@@ -1254,7 +1255,7 @@ void CLIApp::printHelp() const
 void CLIApp::printUsage() const
 {
     QTextStream out(stdout);
-    out << "串口调试平台 v2.0.0-rc1" << Qt::endl << Qt::endl;
+    out << "串口调试平台 v" << QCoreApplication::applicationVersion() << Qt::endl << Qt::endl;
     out << "用法: serial-monitor-cli [选项]" << Qt::endl << Qt::endl;
     out << "监听模式 (需先启动GUI):" << Qt::endl;
     out << "  -p, --port PORT       指定串口, 实时接收日志 (需先通过GUI连接该串口)" << Qt::endl;

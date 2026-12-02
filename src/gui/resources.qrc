@@ -7,9 +7,11 @@
     </qresource>
     <qresource prefix="/qml">
         <file alias="main.qml">qml/main.qml</file>
+        <file alias="SessionHome.qml">qml/SessionHome.qml</file>
         <file alias="SerialTab.qml">qml/SerialTab.qml</file>
         <file alias="TerminalTab.qml">qml/TerminalTab.qml</file>
         <file alias="ConnectionWizard.qml">qml/ConnectionWizard.qml</file>
+        <file alias="ResizablePopup.qml">qml/ResizablePopup.qml</file>
         <file alias="SettingsDialog.qml">qml/SettingsDialog.qml</file>
         <file alias="AboutDialog.qml">qml/AboutDialog.qml</file>
         <file alias="SearchWindow.qml">qml/SearchWindow.qml</file>

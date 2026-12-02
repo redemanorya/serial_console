@@ -26,6 +26,8 @@ ApplicationWindow {
 
     // 启动时居中显示在屏幕正中 (防止超出屏幕上方无法拖动)
     Component.onCompleted: {
+        const preferences = appCore.loadSettings()
+        DesignSystem.applyAppearance(preferences.theme, preferences.fontSize)
         var screen = Qt.application.screens[0]
         if (screen) {
             x = screen.virtualX + (screen.width - width) / 2
@@ -220,7 +222,7 @@ ApplicationWindow {
     // ═══════════════════════════════════════════════
     Connections {
         target: appCore
-        function onWizardRequested()     { console.log("[Main] wizardRequested"); connectionWizard.open() }
+        function onWizardRequested(page) { connectionWizard.openAt(page) }
         function onSettingsRequested()   { console.log("[Main] settingsRequested, opening settingsDialog"); settingsDialog.open() }
         function onAboutRequested()      { console.log("[Main] aboutRequested, opening aboutDialog"); aboutDialog.open() }
         function onSerialTabCountChanged() { Qt.callLater(root.refreshSerialViews) }
@@ -568,74 +570,16 @@ ApplicationWindow {
                         Layout.bottomMargin: DesignSystem.spaceXs
                     }
 
-                    // 设置按钮
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 32; radius: DesignSystem.radiusSm
-                        color: settingsNavHover.containsMouse ? DesignSystem.hover : "transparent"
-                        Behavior on color { ColorAnimation { duration: DesignSystem.animFast } }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: DesignSystem.spaceSm
-                            anchors.rightMargin: DesignSystem.spaceSm
-                            spacing: DesignSystem.spaceSm
-                            Text {
-                                text: "设置"
-                                color: DesignSystem.textSecondary
-                                font.family: DesignSystem.fontBody; font.pixelSize: 12
-                            }
-                            Item { Layout.fillWidth: true }
-                            Text {
-                                text: DesignSystem.iconSettings
-                                color: DesignSystem.textSecondary
-                                font.family: DesignSystem.fontBody; font.pixelSize: 14
-                            }
-                        }
-                        MouseArea {
-                            id: settingsNavHover
-                            anchors.fill: parent; hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                console.log("[Sidebar] 设置 clicked, opening directly")
-                                settingsDialog.open()
-                            }
-                        }
+                    SidebarAction {
+                        text: "设置"
+                        symbol: DesignSystem.iconSettings
+                        onClicked: settingsDialog.open()
                     }
 
-                    // 关于按钮
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 32; radius: DesignSystem.radiusSm
-                        color: aboutNavHover.containsMouse ? DesignSystem.hover : "transparent"
-                        Behavior on color { ColorAnimation { duration: DesignSystem.animFast } }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: DesignSystem.spaceSm
-                            anchors.rightMargin: DesignSystem.spaceSm
-                            spacing: DesignSystem.spaceSm
-                            Text {
-                                text: "关于"
-                                color: DesignSystem.textSecondary
-                                font.family: DesignSystem.fontBody; font.pixelSize: 12
-                            }
-                            Item { Layout.fillWidth: true }
-                            Text {
-                                text: DesignSystem.iconInfo
-                                color: DesignSystem.textSecondary
-                                font.family: DesignSystem.fontBody; font.pixelSize: 14
-                            }
-                        }
-                        MouseArea {
-                            id: aboutNavHover
-                            anchors.fill: parent; hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                console.log("[Sidebar] 关于 clicked, opening directly")
-                                aboutDialog.open()
-                            }
-                        }
+                    SidebarAction {
+                        text: "关于"
+                        symbol: DesignSystem.iconInfo
+                        onClicked: aboutDialog.open()
                     }
                 }
             }
@@ -649,150 +593,24 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
 
-            // ── 空状态页 (无 Tab 时显示) ──
-            Rectangle {
+            // ── 首页 (无会话时显示) ──
+            SessionHome {
+                id: sessionHome
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: DesignSystem.bgPrimary
                 visible: !appCore.tabModel || appCore.tabModel.count === 0
+                savedSession: appCore.savedPorts.resumableSession
+                onCreateRequested: (page) => appCore.createConnection(page)
+                onResumeRequested: (index) => appCore.connectSavedPort(index)
 
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    spacing: DesignSystem.spaceLg
-
-                    // Logo
-                    Item {
-                        Layout.alignment: Qt.AlignHCenter
-                        width: 96; height: 96
-
-                        Image {
-                            anchors.fill: parent
-                            source: "qrc:/icons/logo-ui.png"
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
-                            mipmap: true
-                            sourceSize.width: 384
-                            sourceSize.height: 384
-                        }
-                    }
-
-                    // 标题 + 标语
-                    Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "串口调试平台"
-                        color: DesignSystem.textPrimary
-                        font.family: DesignSystem.fontHead
-                        font.pixelSize: 22
-                        font.bold: true
-                    }
-                    Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "创建会话并开始收发串口数据"
-                        color: DesignSystem.textSecondary
-                        font.family: DesignSystem.fontBody
-                        font.pixelSize: 13
-                    }
-
-                    Item { height: DesignSystem.spaceSm }
-
-                    // 操作按钮
-                    RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: DesignSystem.spaceMd
-
-                        // 创建会话 (主按钮)
-                        Rectangle {
-                            id: emptyCreateBtn
-                            width: emptyCreateText.implicitWidth + 32
-                            height: 36; radius: DesignSystem.radiusMd
-                            color: emptyCreateHover.containsMouse ? DesignSystem.accentHover : DesignSystem.accent
-                            Behavior on color { ColorAnimation { duration: DesignSystem.animNormal } }
-
-                            Text {
-                                id: emptyCreateText
-                                anchors.centerIn: parent
-                                text: "创建会话"
-                                color: DesignSystem.textInverse
-                                font.family: DesignSystem.fontBody
-                                font.pixelSize: 13
-                                font.bold: true
-                            }
-                            MouseArea {
-                                id: emptyCreateHover
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: appCore.createConnection()
-                            }
-                        }
-
-                        // 打开设置 (次要按钮)
-                        Rectangle {
-                            id: emptySettingsBtn
-                            width: emptySettingsText.implicitWidth + 32
-                            height: 36; radius: DesignSystem.radiusMd
-                            color: emptySettingsHover.containsMouse ? DesignSystem.hover : DesignSystem.bgTertiary
-                            border.width: 1; border.color: DesignSystem.border
-                            Behavior on color { ColorAnimation { duration: DesignSystem.animNormal } }
-
-                            Text {
-                                id: emptySettingsText
-                                anchors.centerIn: parent
-                                text: "打开设置"
-                                color: DesignSystem.textPrimary
-                                font.family: DesignSystem.fontBody
-                                font.pixelSize: 13
-                            }
-                            MouseArea {
-                                id: emptySettingsHover
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: appCore.openSettings()
-                            }
-                        }
-                    }
-
-                    Item { height: DesignSystem.spaceLg }
-
-                    // 分隔线
-                    Rectangle {
-                        Layout.alignment: Qt.AlignHCenter
-                        width: 360; height: 1
-                        color: DesignSystem.border
-                    }
-
-                    // 快速开始指南
-                    ColumnLayout {
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: DesignSystem.spaceSm
-                        Layout.topMargin: DesignSystem.spaceSm
-
-                        Repeater {
-                            model: [
-                                "点击 [+] 创建串口或终端会话",
-                                "CLI: serial-monitor-cli --list",
-                                "CLI: serial-monitor-cli --connect COM3"
-                            ]
-                            RowLayout {
-                                spacing: DesignSystem.spaceSm
-                                Text {
-                                    text: "\u276F" // ❯
-                                    color: DesignSystem.accent
-                                    font.family: DesignSystem.fontMono
-                                    font.pixelSize: 11
-                                }
-                                Text {
-                                    text: modelData
-                                    color: DesignSystem.textSecondary
-                                    font.family: DesignSystem.fontMono
-                                    font.pixelSize: 11
-                                }
-                            }
-                        }
-                    }
+                Timer {
+                    interval: 2000
+                    repeat: true
+                    triggeredOnStart: true
+                    running: sessionHome.visible && root.active && !connectionWizard.visible
+                    onTriggered: appCore.refreshSerialPorts()
                 }
-            } // 空状态页结束
+            }
 
             // ── TabBar + 内容区 (有 Tab 时显示) ──
             ColumnLayout {
@@ -1396,6 +1214,48 @@ ApplicationWindow {
     ReconfigureDialog {
         id: reconfigureDialog
         parent: Overlay.overlay
+    }
+
+    component SidebarAction: Button {
+        id: action
+        property string symbol: ""
+        Layout.fillWidth: true
+        Layout.preferredHeight: 32
+        leftPadding: DesignSystem.spaceSm
+        rightPadding: DesignSystem.spaceSm
+        hoverEnabled: true
+
+        background: Rectangle {
+            radius: DesignSystem.radiusSm
+            color: action.down || action.hovered ? DesignSystem.hover : "transparent"
+            border.width: action.visualFocus ? 1 : 0
+            border.color: DesignSystem.borderFocus
+        }
+
+        contentItem: RowLayout {
+            spacing: DesignSystem.spaceSm
+
+            Text {
+                text: action.symbol + "\uFE0E"
+                color: DesignSystem.textSecondary
+                font.family: "Segoe UI Symbol"
+                font.pixelSize: 15
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Layout.preferredWidth: 18
+                Layout.fillHeight: true
+            }
+
+            Text {
+                text: action.text
+                color: DesignSystem.textSecondary
+                font.family: DesignSystem.fontBody
+                font.pixelSize: DesignSystem.fontSizeMd
+                verticalAlignment: Text.AlignVCenter
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+            }
+        }
     }
 
 } // ApplicationWindow 结束

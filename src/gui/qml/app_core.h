@@ -10,7 +10,7 @@
 #include <QHash>
 #include <QDateTime>
 #include <QTimer>
-#include <QSerialPortInfo>
+#include <QVariantMap>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <spdlog/spdlog.h>
@@ -87,6 +87,7 @@ private:
 // ── 已保存会话列表模型 ────────────────────────────────────
 class SavedPortModel : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap resumableSession READ resumableSession NOTIFY resumableSessionChanged)
 public:
     enum Roles { SummaryRole = Qt::UserRole + 1, TypeRole, AvailableRole, NameRole, ConnectedRole };
 
@@ -121,6 +122,24 @@ public:
         ports_ = ConfigManager::instance().config().savedPorts;
         connected_.fill(false, ports_.size());
         endResetModel();
+        emit resumableSessionChanged();
+    }
+
+    void setAvailableSerialPorts(const QStringList& ports) {
+        if (serialPorts_ == ports) return;
+        serialPorts_ = ports;
+        if (!ports_.isEmpty())
+            emit dataChanged(index(0), index(ports_.size() - 1), {AvailableRole});
+        emit resumableSessionChanged();
+    }
+
+    QVariantMap resumableSession() const {
+        for (int row = ports_.size() - 1; row >= 0; --row) {
+            const auto& port = ports_.at(row);
+            if (!isAvailable(port)) continue;
+            return {{"index", row}, {"summary", port.summary()}, {"serial", port.type == TabType::Serial}};
+        }
+        return {};
     }
 
     void setConnected(int row, bool connected) {
@@ -138,16 +157,16 @@ public:
 
     int count() const { return ports_.size(); }
 
+signals:
+    void resumableSessionChanged();
+
 private:
     QVector<SavedPort> ports_;
     QVector<bool> connected_;
+    QStringList serialPorts_;
 
     bool isAvailable(const SavedPort& p) const {
-        if (p.type != TabType::Serial) return true;
-        for (const auto& info : QSerialPortInfo::availablePorts()) {
-            if (info.portName() == p.port) return true;
-        }
-        return false;
+        return p.type != TabType::Serial || serialPorts_.contains(p.port);
     }
 };
 
@@ -190,7 +209,8 @@ public:
 
     void init(QQmlApplicationEngine* engine);
 
-    Q_INVOKABLE void createConnection();
+    Q_INVOKABLE void refreshSerialPorts();
+    Q_INVOKABLE void createConnection(int initialPage = 0);
     Q_INVOKABLE void connectSavedPort(int index);
     Q_INVOKABLE void removeSavedPort(int index);
     Q_INVOKABLE void setCurrentTab(int index);
@@ -222,11 +242,9 @@ public:
     Q_INVOKABLE void confirmConnection(const QJsonObject& params);
 
     // 设置
-    Q_INVOKABLE void saveSettings(int fontSize, int maxLogLines, bool autoScroll,
-                                  const QString& logFontColor);
-    Q_INVOKABLE QVariantMap loadSettings();
-    Q_INVOKABLE void saveAutoCheckUpdate(bool enabled);
-    Q_INVOKABLE void saveExportFormat(const QString& format);
+    Q_INVOKABLE bool saveSettings(const QVariantMap& settings);
+    Q_INVOKABLE QVariantMap loadSettings() const;
+    Q_INVOKABLE QVariantMap defaultSettings() const;
 
     // 更新检查 (通过 GitHub API)
     Q_INVOKABLE void checkUpdate(bool userRequested);
@@ -244,7 +262,7 @@ signals:
     void serialTabLimitReached();
     void logFontColorChanged();
     void availableSerialPortsChanged();
-    void wizardRequested();
+    void wizardRequested(int initialPage);
     void settingsRequested();
     void aboutRequested();
     // 更新检查结果: latestVersion, downloadUrl, hasUpdate, errorMsg
@@ -262,7 +280,6 @@ private:
     void addTab(TabPage* page);
     void removeTab(TabPage* page);
     void updateStatus();
-    void refreshSerialPorts();
     void refreshSavedPortConnected();
     bool isPortUsed(const QString& port) const;
     bool canOpenSerialTab();

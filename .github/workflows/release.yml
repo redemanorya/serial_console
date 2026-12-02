@@ -101,15 +101,47 @@ jobs:
           ctest --test-dir build --output-on-failure
 
       - name: Package Windows portable release
+        id: windows-package
         run: |
           version="$(sed -n 's/^SERIAL_APP_VERSION:STRING=//p' build/CMakeCache.txt | tr -d '\r')"
-          VERSION="$version" PORTABLE_DIR_NAME="SerialDebugPlatform-v${version}-Windows-x64" bash package.sh
+          package_name="SerialDebugPlatform-v${version}-Windows-x64"
+          VERSION="$version" PORTABLE_DIR_NAME="$package_name" bash package.sh
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "portable_dir=dist/$package_name" >> "$GITHUB_OUTPUT"
+
+      - name: Package Windows installer
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ steps.windows-package.outputs.version }}
+          PORTABLE_DIR: ${{ steps.windows-package.outputs.portable_dir }}
+        run: |
+          $installerUrl = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+          $compilerSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $compilerDir = Join-Path $env:RUNNER_TEMP 'Inno Setup 6'
+          Invoke-WebRequest -Uri $installerUrl -OutFile $compilerSetup
+          $signature = Get-AuthenticodeSignature -LiteralPath $compilerSetup
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Pyrsys B.V.') {
+              throw 'Could not verify the Inno Setup compiler installer signature.'
+          }
+          $setupArgs = @('/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', ('/DIR="' + $compilerDir + '"'))
+          $setup = Start-Process -FilePath $compilerSetup -ArgumentList $setupArgs -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) {
+              throw "Inno Setup installation failed with exit code $($setup.ExitCode)."
+          }
+          $package = @{
+              Version = $env:PACKAGE_VERSION
+              PortableDirectory = $env:PORTABLE_DIR
+              Iscc = Join-Path $compilerDir 'ISCC.exe'
+          }
+          .\deploy\build-installer.ps1 @package
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Windows-zip
-          path: dist/*-Windows-x64.zip*
+          name: Windows-packages
+          path: |
+            dist/*-Windows-x64.zip*
+            dist/*-Windows-x64-Setup.exe*
           if-no-files-found: error
 
   # ═══════════════════════════════════════════════
@@ -202,8 +234,10 @@ jobs:
         with:
           files: |
             artifacts/macOS-dmg/EmberInterDebugTool-macOS.dmg
-            artifacts/Windows-zip/*-Windows-x64.zip*
+            artifacts/Windows-packages/*-Windows-x64.zip*
+            artifacts/Windows-packages/*-Windows-x64-Setup.exe*
             artifacts/Linux-zip/EmberInterDebugTool-Linux.zip
+          fail_on_unmatched_files: true
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref, '-test') || contains(github.ref, '-rc') }}

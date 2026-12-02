@@ -5,69 +5,33 @@ import QtQuick.Dialogs as NativeDialogs
 import EmberDesign 1.0
 
 /// 设置对话框 — 外观、日志、更新、快捷键
-Popup {
+ResizablePopup {
     id: root
     objectName: "serialSettings"
-    width: 520
-    height: 460
-    modal: true
-    closePolicy: Popup.CloseOnEscape
-    padding: 0
+    title: DesignSystem.iconSettings + " 设置"
+    defaultWidth: 520
+    defaultHeight: 500
 
-    // 居中显示: 使用 Overlay.overlay (弹出层所在的实际父项)
-    // onOpened 时 Overlay 已就绪, 此时计算居中位置最准确
     onOpened: {
-        var p = parent
-        if (p) {
-            root.x = (p.width - root.width) / 2
-            root.y = (p.height - root.height) / 2
-        }
-        console.log("[SettingsDialog] opened, loading settings...")
-        try {
-            var s = appCore.loadSettings()
-            if (s) {
-                // 字体大小映射: 10->0, 12->1, 14->2, 16->3, 18->4
-                var fs = s.fontSize || 12
-                var idx = 1
-                if (fs <= 10) idx = 0
-                else if (fs <= 12) idx = 1
-                else if (fs <= 14) idx = 2
-                else if (fs <= 16) idx = 3
-                else idx = 4
-                root.fontSizeIdx = idx
-                root.logFontColor = appCore.logFontColor
-                root.maxLogLines = s.maxLogLines || 10000
-                root.autoScroll = s.autoScroll !== undefined ? s.autoScroll : true
-                root.autoCheckUpdate = s.autoCheckUpdate !== undefined ? s.autoCheckUpdate : true
-                root.exportFormat = s.exportFormat || "json"
-                fontSizeSlider.value = root.fontSizeIdx
-                autoScrollSwitch.checked = root.autoScroll
-                updateSwitch.checked = root.autoCheckUpdate
-                exportFormatCombo.currentIndex = root.exportFormat === "text" ? 1 : 0
-                // 应用字体缩放
-                DesignSystem.fontScale = root.fontSizeIdx - 1
-                console.log("[SettingsDialog] settings loaded: fontSize=" + root.fontSizeIdx)
-            }
-        } catch (e) {
-            console.log("[SettingsDialog] ERROR loading settings: " + e)
-        }
+        loadDraft(appCore.loadSettings())
+        settingsScroll.contentY = 0
     }
 
-    background: Rectangle {
-        color: DesignSystem.bgSecondary
-        radius: DesignSystem.radiusLg
-        border.width: 1
-        border.color: DesignSystem.border
+    onClosed: {
+        const saved = appCore.loadSettings()
+        DesignSystem.applyAppearance(saved.theme, saved.fontSize)
     }
 
-    property int fontSizeIdx: 1       // 默认 12px
+    property string themeName: "dark"
+    property int fontSizeIdx: 1
+    readonly property int fontSize: 10 + fontSizeIdx * 2
     property string logFontColor: ""
     readonly property color previewLogColor: logFontColor.length > 0 ? logFontColor
                                               : (DesignSystem.isDark ? "#D4E2F0" : "#0550AE")
-    property int maxLogLines: 10000
     property bool autoScroll: true
-    property bool autoCheckUpdate: false
+    property bool autoCheckUpdate: true
     property string exportFormat: "json"  // "json" | "text"
+    property string saveError: ""
 
     NativeDialogs.ColorDialog {
         id: logColorDialog
@@ -76,57 +40,59 @@ Popup {
         onAccepted: root.logFontColor = selectedColor.toString()
     }
 
+    function previewAppearance() {
+        DesignSystem.applyAppearance(root.themeName, root.fontSize)
+    }
+
+    function loadDraft(settings) {
+        root.themeName = settings.theme === "light" ? "light" : "dark"
+        root.fontSizeIdx = DesignSystem.fontSizeIndex(settings.fontSize)
+        root.logFontColor = settings.logFontColor || ""
+        maxLogLinesField.text = String(settings.maxLogLines ?? appCore.defaultSettings().maxLogLines)
+        root.autoScroll = settings.autoScroll
+        root.autoCheckUpdate = settings.autoCheckUpdate
+        root.exportFormat = settings.exportFormat === "text" ? "text" : "json"
+        root.saveError = ""
+        previewAppearance()
+    }
+
     function save() {
-        const fontSize = [10, 12, 14, 16, 18][root.fontSizeIdx]
-        appCore.saveSettings(fontSize, root.maxLogLines, root.autoScroll, root.logFontColor)
-        appCore.saveExportFormat(root.exportFormat)
+        if (!maxLogLinesField.acceptableInput) {
+            root.saveError = "最大行数须在 100 至 1000000 之间"
+            return
+        }
+        if (!appCore.saveSettings({
+            theme: root.themeName,
+            fontSize: root.fontSize,
+            logFontColor: root.logFontColor,
+            maxLogLines: Number(maxLogLinesField.text.replace(/,/g, "")),
+            autoScroll: root.autoScroll,
+            autoCheckUpdate: root.autoCheckUpdate,
+            exportFormat: root.exportFormat
+        })) {
+            root.saveError = "无法写入配置，请检查文件权限"
+            return
+        }
         root.close()
+    }
+
+    function resetToDefaults() {
+        loadDraft(appCore.defaultSettings())
+        save()
     }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        // ══ 标题栏 ══
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 48
-            color: "transparent"
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 20
-                anchors.rightMargin: 12
-                spacing: DesignSystem.spaceSm
-
-                Text {
-                    text: DesignSystem.iconSettings + " 设置"
-                    color: DesignSystem.textPrimary
-                    font.family: DesignSystem.fontBody
-                    font.pixelSize: DesignSystem.fontSize2xl
-                    font.bold: true
-                }
-                Item { Layout.fillWidth: true }
-                RectBtn {
-                    width: 28; height: 28
-                    icon: DesignSystem.iconClose
-                    hoverColor: DesignSystem.error
-                    onClicked: root.close()
-                }
-            }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            height: 1
-            color: DesignSystem.border
-        }
-
         // ══ 滚动内容 ══
         Flickable {
+            id: settingsScroll
+            objectName: "settingsScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            contentHeight: contentCol.implicitHeight
+            contentWidth: width
+            contentHeight: contentCol.implicitHeight + 2 * contentCol.y
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
@@ -141,9 +107,9 @@ Popup {
 
             ColumnLayout {
                 id: contentCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.margins: 20
+                x: DesignSystem.spaceLg
+                y: DesignSystem.spaceSm
+                width: settingsScroll.width - 2 * x
                 spacing: DesignSystem.spaceMd
 
                 // ── 外观 ──
@@ -153,17 +119,19 @@ Popup {
                     label: "主题"
                     ComboBox {
                         id: themeCombo
+                        objectName: "settingsTheme"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 28
                         model: ["暗黑 (Default)", "明亮 (Light)"]
-                        currentIndex: DesignSystem.theme
+                        currentIndex: root.themeName === "light" ? 1 : 0
                         font.family: DesignSystem.fontBody
                         font.pixelSize: DesignSystem.fontSizeMd
                         background: SettingCBoxBg {}
                         contentItem: SettingCBoxText { t: parent.displayText }
                         indicator: SettingCBoxIndicator {}
-                        onCurrentIndexChanged: {
-                            DesignSystem.setTheme(currentIndex)
+                        onActivated: function(index) {
+                            root.themeName = index === 1 ? "light" : "dark"
+                            root.previewAppearance()
                         }
                     }
                 }
@@ -172,15 +140,15 @@ Popup {
                     label: "字体大小"
                     Slider {
                         id: fontSizeSlider
+                        objectName: "settingsFontSize"
                         Layout.fillWidth: true
                         from: 0; to: 4
                         stepSize: 1
+                        snapMode: Slider.SnapAlways
                         value: root.fontSizeIdx
-                        onValueChanged: {
-                            root.fontSizeIdx = value
-                            // 实时生效: 字体大小索引映射到 fontScale (0=10px, 1=12px, 2=14px, 3=16px, 4=18px)
-                            // DesignSystem.fontSizeMd 基准是 12+fontScale, 所以 fontScale = fontSizeIdx - 1
-                            DesignSystem.fontScale = value - 1
+                        onMoved: {
+                            root.fontSizeIdx = Math.round(value)
+                            root.previewAppearance()
                         }
 
                         background: Rectangle {
@@ -211,7 +179,7 @@ Popup {
                         }
                     }
                     Text {
-                        text: [10, 12, 14, 16, 18][root.fontSizeIdx] + "px"
+                        text: root.fontSize + "px"
                         color: DesignSystem.textSecondary
                         font.family: DesignSystem.fontMono
                         font.pixelSize: DesignSystem.fontSizeMd
@@ -221,60 +189,90 @@ Popup {
 
                 SettingRow {
                     label: "日志字体颜色"
+                    alignLabelTop: true
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 5
 
-                        RowLayout {
+                        GridLayout {
+                            id: colorControls
+                            columns: width < colorStatus.implicitWidth + colorButtons.implicitWidth + columnSpacing ? 1 : 2
+                            columnSpacing: DesignSystem.spaceSm
+                            rowSpacing: DesignSystem.spaceXs
                             Layout.fillWidth: true
-                            Rectangle {
-                                Layout.preferredWidth: 18
-                                Layout.preferredHeight: 18
-                                radius: DesignSystem.radiusSm
-                                color: root.previewLogColor
-                                border.color: DesignSystem.border
-                            }
-                            Label {
+                            RowLayout {
+                                id: colorStatus
                                 Layout.fillWidth: true
-                                text: root.logFontColor.length > 0 ? root.logFontColor.toUpperCase() : "跟随主题"
-                                color: DesignSystem.textSecondary
-                            }
-                            Button {
-                                text: "选择颜色…"
-                                onClicked: {
-                                    logColorDialog.selectedColor = root.previewLogColor
-                                    logColorDialog.open()
+                                Layout.preferredHeight: 30
+                                spacing: DesignSystem.spaceXs
+                                Rectangle {
+                                    Layout.preferredWidth: 18
+                                    Layout.preferredHeight: 18
+                                    radius: DesignSystem.radiusSm
+                                    color: root.previewLogColor
+                                    border.color: DesignSystem.border
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: root.logFontColor.length > 0 ? root.logFontColor.toUpperCase() : "跟随主题"
+                                    font.family: DesignSystem.fontBody
+                                    font.pixelSize: DesignSystem.fontSizeSm
+                                    color: DesignSystem.textSecondary
                                 }
                             }
-                            Button {
-                                text: "恢复默认"
-                                enabled: root.logFontColor.length > 0
-                                onClicked: root.logFontColor = ""
+                            RowLayout {
+                                id: colorButtons
+                                spacing: DesignSystem.spaceXs
+                                Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
+                                Button {
+                                    text: "选择颜色…"
+                                    font.pixelSize: DesignSystem.fontSizeSm
+                                    Layout.preferredHeight: 30
+                                    onClicked: {
+                                        logColorDialog.selectedColor = root.previewLogColor
+                                        logColorDialog.open()
+                                    }
+                                }
+                                Button {
+                                    text: "恢复默认"
+                                    enabled: root.logFontColor.length > 0
+                                    font.pixelSize: DesignSystem.fontSizeSm
+                                    Layout.preferredHeight: 30
+                                    onClicked: root.logFontColor = ""
+                                }
                             }
                         }
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 30
+                            Layout.preferredHeight: Math.max(32, colorPreview.implicitHeight + 8)
                             color: DesignSystem.bgPrimary
                             radius: DesignSystem.radiusSm
                             border.color: DesignSystem.border
 
-                            Row {
-                                anchors.left: parent.left
+                            GridLayout {
+                                id: colorPreview
+                                anchors.fill: parent
                                 anchors.leftMargin: DesignSystem.spaceSm
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
+                                anchors.rightMargin: DesignSystem.spaceSm
+                                anchors.topMargin: DesignSystem.spaceXs
+                                anchors.bottomMargin: DesignSystem.spaceXs
+                                columns: width < previewTimestamp.implicitWidth + previewMessage.implicitWidth + columnSpacing ? 1 : 2
+                                columnSpacing: DesignSystem.spaceSm
+                                rowSpacing: 0
                                 Text {
+                                    id: previewTimestamp
                                     text: "[15:21:13.041]"
                                     color: DesignSystem.isDark ? DesignSystem.textSecondary : "#4B5563"
                                     font.family: DesignSystem.fontMono
-                                    font.pixelSize: DesignSystem.fontSizeSm
+                                    font.pixelSize: root.fontSize
                                 }
                                 Text {
+                                    id: previewMessage
                                     text: "LineIn Play Init"
+                                    Layout.fillWidth: true
                                     color: root.previewLogColor
                                     font.family: DesignSystem.fontMono
-                                    font.pixelSize: DesignSystem.fontSizeSm
+                                    font.pixelSize: root.fontSize
                                 }
                             }
                         }
@@ -293,18 +291,16 @@ Popup {
                 SettingRow {
                     label: "最大行数"
                     TextField {
+                        id: maxLogLinesField
+                        objectName: "settingsMaxLogLines"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 28
-                        text: root.maxLogLines.toString()
                         color: DesignSystem.textPrimary
                         font.family: DesignSystem.fontMono
                         font.pixelSize: DesignSystem.fontSizeMd
                         selectByMouse: true
-                        validator: IntValidator { bottom: 100; top: 1000000 }
-                        onTextChanged: {
-                            var v = parseInt(text)
-                            if (!isNaN(v)) root.maxLogLines = v
-                        }
+                        validator: IntValidator { bottom: 100; top: 1000000; locale: "C" }
+                        onTextEdited: root.saveError = ""
                         background: Rectangle {
                             color: DesignSystem.bgPrimary
                             radius: DesignSystem.radiusMd
@@ -316,18 +312,11 @@ Popup {
 
                 SettingRow {
                     label: "自动滚动"
-                    Switch {
+                    SettingToggle {
                         id: autoScrollSwitch
+                        objectName: "settingsAutoScroll"
                         checked: root.autoScroll
-                        Layout.alignment: Qt.AlignVCenter
-                        onCheckedChanged: root.autoScroll = checked
-                        indicator: SettingSwitchIndicator {}
-                    }
-                    Text {
-                        text: root.autoScroll ? "开启" : "关闭"
-                        color: root.autoScroll ? DesignSystem.success : DesignSystem.textSecondary
-                        font.family: DesignSystem.fontBody
-                        font.pixelSize: DesignSystem.fontSizeSm
+                        onToggled: root.autoScroll = checked
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -336,6 +325,7 @@ Popup {
                     label: "日志导出"
                     ComboBox {
                         id: exportFormatCombo
+                        objectName: "settingsExportFormat"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 28
                         model: ["JSON", "纯文本"]
@@ -345,8 +335,8 @@ Popup {
                         background: SettingCBoxBg {}
                         contentItem: SettingCBoxText { t: parent.displayText }
                         indicator: SettingCBoxIndicator {}
-                        onCurrentIndexChanged: {
-                            root.exportFormat = currentIndex === 1 ? "text" : "json"
+                        onActivated: function(index) {
+                            root.exportFormat = index === 1 ? "text" : "json"
                         }
                     }
                 }
@@ -362,21 +352,11 @@ Popup {
 
                 SettingRow {
                     label: "自动检查更新"
-                    Switch {
+                    SettingToggle {
                         id: updateSwitch
+                        objectName: "settingsAutoUpdate"
                         checked: root.autoCheckUpdate
-                        Layout.alignment: Qt.AlignVCenter
-                        onToggled: {
-                            root.autoCheckUpdate = checked
-                            appCore.saveAutoCheckUpdate(checked)
-                        }
-                        indicator: SettingSwitchIndicator {}
-                    }
-                    Text {
-                        text: root.autoCheckUpdate ? "开启" : "关闭"
-                        color: root.autoCheckUpdate ? DesignSystem.success : DesignSystem.textSecondary
-                        font.family: DesignSystem.fontBody
-                        font.pixelSize: DesignSystem.fontSizeSm
+                        onToggled: root.autoCheckUpdate = checked
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -446,7 +426,7 @@ Popup {
         // ══ 底部按钮 ══
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 52
+            Layout.preferredHeight: 48
             color: "transparent"
 
             Rectangle {
@@ -458,79 +438,34 @@ Popup {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 20
-                anchors.rightMargin: 20
+                anchors.leftMargin: DesignSystem.spaceLg
+                anchors.rightMargin: DesignSystem.spaceLg
                 spacing: DesignSystem.spaceSm
 
                 // 重置默认
-                Rectangle {
-                    width: resetText.implicitWidth + 24
-                    height: 32
-                    radius: DesignSystem.radiusMd
-                    color: resetHover.containsMouse ? DesignSystem.bgTertiary : "transparent"
-                    border.width: 1
-                    border.color: DesignSystem.border
-                    Behavior on color { ColorAnimation { duration: DesignSystem.animFast } }
-
-                    Text {
-                        id: resetText
-                        anchors.centerIn: parent
-                        text: "重置默认"
-                        color: DesignSystem.textSecondary
-                        font.family: DesignSystem.fontBody
-                        font.pixelSize: DesignSystem.fontSizeLg
-                    }
-                    MouseArea {
-                        id: resetHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.fontSizeIdx = 1
-                            root.logFontColor = ""
-                            root.maxLogLines = 10000
-                            root.autoScroll = true
-                            root.autoCheckUpdate = false
-                            appCore.saveAutoCheckUpdate(false)
-                            fontSizeSlider.value = 1
-                            autoScrollSwitch.checked = true
-                            updateSwitch.checked = false
-                            exportFormatCombo.currentIndex = 0
-                            root.exportFormat = "json"
-                            // 重置主题和字体
-                            DesignSystem.setTheme(0)
-                            DesignSystem.fontScale = 0
-                            themeCombo.currentIndex = 0
-                        }
-                    }
+                FooterButton {
+                    objectName: "resetSettings"
+                    text: "重置默认"
+                    onClicked: root.resetToDefaults()
                 }
 
-                Item { Layout.fillWidth: true }
+                Text {
+                    objectName: "settingsSaveError"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.saveError
+                    color: DesignSystem.error
+                    font.family: DesignSystem.fontBody
+                    font.pixelSize: DesignSystem.fontSizeSm
+                    wrapMode: Text.Wrap
+                }
 
                 // 保存
-                Rectangle {
-                    width: saveText.implicitWidth + 32
-                    height: 32
-                    radius: DesignSystem.radiusMd
-                    color: saveHover.containsMouse ? DesignSystem.accentHover : DesignSystem.accent
-                    Behavior on color { ColorAnimation { duration: DesignSystem.animFast } }
-
-                    Text {
-                        id: saveText
-                        anchors.centerIn: parent
-                        text: "保存"
-                        color: DesignSystem.textInverse
-                        font.family: DesignSystem.fontBody
-                        font.pixelSize: DesignSystem.fontSizeLg
-                        font.bold: true
-                    }
-                    MouseArea {
-                        id: saveHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.save()
-                    }
+                FooterButton {
+                    objectName: "saveSettings"
+                    primary: true
+                    text: "保存"
+                    onClicked: root.save()
                 }
             }
         }
@@ -549,15 +484,22 @@ Popup {
     }
 
     component SettingRow: RowLayout {
+        id: row
         property string label: ""
+        property bool alignLabelTop: false
+        Layout.fillWidth: true
         spacing: 10
 
         Text {
-            text: parent.label
+            text: row.label
             color: DesignSystem.textSecondary
             font.family: DesignSystem.fontBody
             font.pixelSize: DesignSystem.fontSizeMd
             Layout.preferredWidth: 100
+            Layout.minimumWidth: Layout.preferredWidth
+            Layout.preferredHeight: 30
+            Layout.alignment: row.alignLabelTop ? Qt.AlignTop : Qt.AlignVCenter
+            verticalAlignment: Text.AlignVCenter
         }
     }
 
@@ -586,45 +528,69 @@ Popup {
         font.pixelSize: 10
     }
 
-    component SettingSwitchIndicator: Rectangle {
-        implicitWidth: 32; implicitHeight: 18
-        radius: 9
-        color: parent.parent.checked ? DesignSystem.accent : DesignSystem.bgTertiary
-        border.width: 1
-        border.color: parent.parent.checked ? DesignSystem.accent : DesignSystem.border
-        Behavior on color { ColorAnimation { duration: DesignSystem.animFast } }
+    component SettingToggle: Switch {
+        id: toggle
+        Layout.preferredHeight: 30
+        padding: 0
+        spacing: DesignSystem.spaceSm
+        text: checked ? "开启" : "关闭"
 
-        Rectangle {
-            x: parent.parent.checked ? parent.width - width - 2 : 2
-            y: (parent.height - height) / 2
-            width: 14; height: 14
-            radius: 7
-            color: DesignSystem.textPrimary
-            Behavior on x { NumberAnimation { duration: DesignSystem.animFast; easing.type: Easing.InOutQuad } }
+        indicator: Rectangle {
+            x: toggle.leftPadding
+            y: Math.round((toggle.height - height) / 2)
+            implicitWidth: 32
+            implicitHeight: 18
+            radius: 9
+            color: toggle.checked ? DesignSystem.accent : DesignSystem.bgTertiary
+            border.width: 1
+            border.color: toggle.visualFocus ? DesignSystem.borderFocus : DesignSystem.border
+
+            Rectangle {
+                x: toggle.checked ? parent.width - width - 2 : 2
+                y: (parent.height - height) / 2
+                width: 14
+                height: 14
+                radius: 7
+                color: toggle.checked ? DesignSystem.textInverse : DesignSystem.textSecondary
+                Behavior on x { NumberAnimation { duration: DesignSystem.animFast } }
+            }
+        }
+
+        contentItem: Text {
+            leftPadding: toggle.indicator.width + toggle.spacing
+            text: toggle.text
+            color: toggle.checked ? DesignSystem.success : DesignSystem.textSecondary
+            font.family: DesignSystem.fontBody
+            font.pixelSize: DesignSystem.fontSizeSm
+            verticalAlignment: Text.AlignVCenter
         }
     }
 
-    component RectBtn: Rectangle {
-        property string icon: ""
-        property color hoverColor: DesignSystem.error
-        signal clicked()
-        radius: DesignSystem.radiusSm
-        color: hover.containsMouse ? hoverColor + "40" : "transparent"
-        Behavior on color { ColorAnimation { duration: DesignSystem.animFast } }
+    component FooterButton: Button {
+        id: button
+        property bool primary: false
+        Layout.preferredHeight: 32
+        leftPadding: 12
+        rightPadding: 12
+        hoverEnabled: true
+        font.family: DesignSystem.fontBody
+        font.pixelSize: DesignSystem.fontSizeLg
+        font.bold: primary
 
-        Text {
-            anchors.centerIn: parent
-            text: icon
-            color: hover.containsMouse ? hoverColor : DesignSystem.textSecondary
-            font.pixelSize: 14
-            font.bold: true
+        contentItem: Text {
+            text: button.text
+            font: button.font
+            color: button.primary ? DesignSystem.textInverse : DesignSystem.textSecondary
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
         }
-        MouseArea {
-            id: hover
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: parent.clicked()
+
+        background: Rectangle {
+            radius: DesignSystem.radiusMd
+            color: button.primary ? (button.hovered ? DesignSystem.accentHover : DesignSystem.accent)
+                                  : (button.hovered ? DesignSystem.bgTertiary : "transparent")
+            border.width: button.primary && !button.visualFocus ? 0 : 1
+            border.color: button.visualFocus ? DesignSystem.borderFocus : DesignSystem.border
         }
     }
 }
