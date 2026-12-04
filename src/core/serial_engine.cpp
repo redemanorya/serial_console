@@ -236,20 +236,7 @@ bool SerialEngine::isOpen() const
 
 qint64 SerialEngine::sendText(const QString& data, const QString& append)
 {
-    if (!worker_ || !isOpen()) {
-        return -1;
-    }
-
-    QByteArray payload = data.toUtf8();
-    payload.append(buildAppend(append));
-
-    qint64 result = -1;
-    // BlockingQueuedConnection 确保在 worker 线程执行并获取返回值
-    // serial->write() 只写入内部缓冲区，非常快，不会长时间阻塞主线程
-    QMetaObject::invokeMethod(worker_, "doWrite", Qt::BlockingQueuedConnection,
-                              Q_RETURN_ARG(qint64, result),
-                              Q_ARG(QByteArray, payload));
-    return result;
+    return sendRaw(textPayload(data, append));
 }
 
 qint64 SerialEngine::sendHex(const QByteArray& data)
@@ -297,15 +284,24 @@ SerialConfig SerialEngine::config() const
     return config_;
 }
 
-QByteArray SerialEngine::buildAppend(const QString& append) const
+QString SerialEngine::normalizeAppend(const QString& append)
 {
-    // 行尾追加模式: CRLF (默认), CR, LF, NONE
-    if (append == QLatin1String("CR"))       return QByteArray("\r");
-    if (append == QLatin1String("LF"))       return QByteArray("\n");
-    if (append == QLatin1String("NONE"))     return QByteArray();
-    if (append == QLatin1String("CRLF"))     return QByteArray("\r\n");
-    // 未知模式回退到 CRLF
-    return QByteArray("\r\n");
+    if (append == "CR" || append == "LF" || append == "NONE")
+        return append;
+    return QStringLiteral("CRLF");
+}
+
+QByteArray SerialEngine::textPayload(const QString& data, const QString& append)
+{
+    QByteArray payload = data.toUtf8();
+    const QString ending = normalizeAppend(append);
+    if (ending == "CRLF")
+        payload += "\r\n";
+    else if (ending == "CR")
+        payload += '\r';
+    else if (ending == "LF")
+        payload += '\n';
+    return payload;
 }
 
 // SerialWorker 定义在 .cpp 中，需要包含 moc 生成文件

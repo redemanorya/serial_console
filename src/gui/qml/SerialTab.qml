@@ -17,9 +17,11 @@ Rectangle {
     property bool sharedTimestamps: true
     property string logFontColor: ""
     property var highlightRules: []
+    property bool commandUiVisible: false
     signal activateRequested()
     signal closeRequested()
     signal sessionMenuRequested()
+    signal commandsRequested(Item anchor)
     property bool selecting: false
     property int selStartRow: -1
     property int selStartColumn: 0
@@ -34,7 +36,7 @@ Rectangle {
     Shortcut {
         sequences: ["Return", "Enter"]
         enabled: root.visible && root.activePane && root.tabPage &&
-                 !root.tabPage.connected && !sendInput.activeFocus
+                 !root.tabPage.connected && !sendInput.activeFocus && !root.commandUiVisible
         onActivated: root.tabPage.reconnect()
     }
 
@@ -525,6 +527,7 @@ Rectangle {
         // 发送面板 (h=80, 多行输入)
         // ─────────────────────────────────────────────
         Rectangle {
+            id: composer
             Layout.fillWidth: true
             Layout.preferredHeight: DesignSystem.sendPanelHeight + 26
             color: DesignSystem.paneChrome
@@ -551,6 +554,16 @@ Rectangle {
                         model: ["CRLF", "LF", "CR", "\u2205"]
                         Accessible.name: "文本发送换行符"
                         visible: !root.sendHexMode
+                    }
+                    CommandButton {
+                        objectName: "serialCommandButton"
+                        Layout.preferredHeight: 25
+                        text: "命令"
+                        enabled: !!(root.tabPage && root.tabPage.portName)
+                        onClicked: {
+                            root.activateRequested()
+                            root.commandsRequested(composer)
+                        }
                     }
                 }
 
@@ -729,9 +742,30 @@ Rectangle {
         var text = sendInput.text
         if (text.length === 0) return
         root.activateRequested()
+        const ending = appendCombo.currentText === "\u2205" ? "NONE" : appendCombo.currentText
         const bytes = root.sendHexMode ? root.tabPage.sendHex(text)
-                                       : root.tabPage.sendText(text, appendCombo.currentText)
+                                       : root.tabPage.sendText(text, ending)
         if (bytes > 0) sendInput.clear()
+    }
+
+    function fillCommand(command) {
+        root.sendHexMode = command.format === "hex"
+        if (!root.sendHexMode) {
+            const ending = ["CRLF", "LF", "CR", "NONE"].indexOf(command.ending)
+            appendCombo.currentIndex = Math.max(0, ending)
+        }
+        sendInput.text = command.payload
+        sendInput.forceActiveFocus()
+        sendInput.cursorPosition = sendInput.length
+    }
+
+    function sendCommand(command) {
+        if (!root.tabPage || !root.tabPage.connected) return 0
+        root.activateRequested()
+        const name = command.name || ""
+        return command.format === "hex"
+                ? root.tabPage.sendHex(command.payload, "GUI", name)
+                : root.tabPage.sendText(command.payload, command.ending, "GUI", name)
     }
 
     // ═══════════════════════════════════════════════

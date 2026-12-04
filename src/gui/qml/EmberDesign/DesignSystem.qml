@@ -48,6 +48,8 @@ QtObject {
     readonly property color textPrimary:   isDark ? "#E4EDF6" : "#1F2328"
     readonly property color textSecondary: isDark ? "#99ADC3" : "#656D76"
     readonly property color textInverse:   isDark ? "#0E1621" : "#FFFFFF"
+    readonly property color commandFormat: isDark ? "#9E96F9" : "#6258AD"
+    readonly property color commandNote:   isDark ? "#D9F2AC" : "#50652E"
 
     // 边框
     readonly property color border: isDark ? "#2E3D50" : "#D0D7DE"

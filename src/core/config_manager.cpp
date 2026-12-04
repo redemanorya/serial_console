@@ -6,7 +6,150 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QRegularExpression>
+#include <QSet>
+#include <QUuid>
 #include <spdlog/spdlog.h>
+
+static const QString quickCommandsSchema = QStringLiteral("serial-console-quick-commands");
+static constexpr int quickCommandsVersion = 1;
+
+static QString historyPortKey(const QString& port)
+{
+#ifdef Q_OS_WIN
+    return port.trimmed().toUpper();
+#else
+    return port.trimmed();
+#endif
+}
+
+QVariantList SendConfig::recordsForPort(const QString& port) const
+{
+    return portHistory.value(historyPortKey(port)).toList();
+}
+
+void SendConfig::addRecord(const QString& port, const QVariantMap& record)
+{
+    const QString key = historyPortKey(port);
+    if (key.isEmpty())
+        return;
+
+    QVariantList records = portHistory.value(key).toList();
+    records.prepend(record);
+    if (records.size() > historyLimit)
+        records.resize(historyLimit);
+    portHistory.insert(key, records);
+}
+
+void SendConfig::setHistoryLimit(int limit)
+{
+    historyLimit = qBound(1, limit, MaxHistoryLimit);
+    for (auto it = portHistory.begin(); it != portHistory.end(); ++it) {
+        QVariantList records = it.value().toList();
+        if (records.size() > historyLimit) {
+            records.resize(historyLimit);
+            it.value() = records;
+        }
+    }
+}
+
+QString SendConfig::normalizeQuickCommand(const QVariantMap& command, QVariantMap& normalized)
+{
+    const QString name = command.value("name").toString().trimmed();
+    const QString format = command.value("format").toString();
+    QString payload = command.value("payload").toString();
+    QString ending = command.value("ending").toString();
+
+    if (name.isEmpty())
+        return QObject::tr("请输入命令名称。");
+
+    if (format == "hex") {
+        static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+        static const QRegularExpression nonHex(QStringLiteral("[^0-9A-Fa-f]"));
+        payload.remove(whitespace);
+        if (payload.isEmpty() || payload.size() % 2 != 0 || nonHex.match(payload).hasMatch())
+            return QObject::tr("HEX 内容须由成对的十六进制字符组成。");
+        payload = QString::fromLatin1(QByteArray::fromHex(payload.toLatin1()).toHex(' ').toUpper());
+        ending = QStringLiteral("NONE");
+    } else if (format != "text" || SerialEngine::normalizeAppend(ending) != ending) {
+        return QObject::tr("请选择有效的发送格式和行尾。");
+    } else if (payload.isEmpty() && ending == "NONE") {
+        return QObject::tr("请输入要发送的内容。");
+    }
+
+    normalized = {
+        {"name", name}, {"format", format}, {"payload", payload}, {"ending", ending},
+        {"note", command.value("note").toString().trimmed()}
+    };
+    return {};
+}
+
+QString SendConfig::importQuickCommands(const QJsonDocument& document)
+{
+    const QJsonObject root = document.object();
+    if (root.value("schema").toString() != quickCommandsSchema)
+        return QObject::tr("请选择串口调试平台导出的快捷命令文件。");
+    if (root.value("version").toInt(-1) != quickCommandsVersion)
+        return QObject::tr("此快捷命令文件的版本暂不支持。");
+    if (!root.value("commands").isArray())
+        return QObject::tr("文件缺少有效的快捷命令列表。");
+
+    const QJsonArray list = root.value("commands").toArray();
+    if (list.isEmpty())
+        return QObject::tr("文件中没有可导入的快捷命令。");
+
+    QVariantList imported;
+    imported.reserve(list.size());
+    for (qsizetype index = 0; index < list.size(); ++index) {
+        const QJsonObject command = list.at(index).toObject();
+        if (!command.value("name").isString() || !command.value("format").isString() ||
+            !command.value("payload").isString() || !command.value("ending").isString() ||
+            (command.contains("note") && !command.value("note").isString())) {
+            return QObject::tr("第 %1 条快捷命令的字段缺失或不是文本。").arg(index + 1);
+        }
+        if (command.value("format").toString() == "hex" &&
+            command.value("ending").toString() != "NONE") {
+            return QObject::tr("第 %1 条快捷命令是 HEX，行尾须为 NONE。").arg(index + 1);
+        }
+
+        QVariantMap record;
+        const QString issue = normalizeQuickCommand(command.toVariantMap(), record);
+        if (!issue.isEmpty())
+            return QObject::tr("第 %1 条快捷命令有误。%2").arg(index + 1).arg(issue);
+        record.insert("uid", QUuid::createUuid().toString(QUuid::WithoutBraces));
+        imported.append(record);
+    }
+
+    quickCommands.append(imported);
+    return {};
+}
+
+QString SendConfig::exportQuickCommands(const QStringList& ids, QJsonDocument& document) const
+{
+    if (ids.isEmpty())
+        return QObject::tr("请选择要导出的快捷命令。");
+
+    QSet<QString> remaining(ids.cbegin(), ids.cend());
+    QJsonArray exported;
+    for (const QVariant& value : quickCommands) {
+        const QVariantMap command = value.toMap();
+        if (!remaining.remove(command.value("uid").toString()))
+            continue;
+
+        QVariantMap record;
+        const QString issue = normalizeQuickCommand(command, record);
+        if (!issue.isEmpty())
+            return QObject::tr("无法导出「%1」。%2").arg(command.value("name").toString(), issue);
+        exported.append(QJsonObject::fromVariantMap(record));
+    }
+    if (!remaining.isEmpty())
+        return QObject::tr("选中的快捷命令已变化，请重新勾选。");
+
+    document = QJsonDocument(QJsonObject{
+        {"schema", quickCommandsSchema}, {"version", quickCommandsVersion}, {"commands", exported}
+    });
+    return {};
+}
 
 ConfigManager& ConfigManager::instance()
 {
@@ -86,6 +229,9 @@ bool ConfigManager::load(const QString& path)
         config_.send.history.append(val.toString());
     }
     config_.send.append = send["append"].toString("CRLF");
+    config_.send.quickCommands = send["quick_commands"].toArray().toVariantList();
+    config_.send.portHistory = send["port_history"].toObject().toVariantMap();
+    config_.send.setHistoryLimit(send["history_limit"].toInt(SendConfig::DefaultHistoryLimit));
 
     QJsonObject gui = root["gui"].toObject();
     config_.windowWidth = gui["window_width"].toInt(1000);
@@ -183,6 +329,9 @@ bool ConfigManager::save(const QString& path)
     }
     send["history"] = sendArr;
     send["append"] = config_.send.append;
+    send["quick_commands"] = QJsonArray::fromVariantList(config_.send.quickCommands);
+    send["port_history"] = QJsonObject::fromVariantMap(config_.send.portHistory);
+    send["history_limit"] = config_.send.historyLimit;
 
     QJsonObject gui;
     gui["window_width"] = config_.windowWidth;

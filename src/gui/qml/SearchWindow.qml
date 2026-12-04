@@ -96,6 +96,7 @@ Window {
                 selectByMouse: true
                 font.family: DesignSystem.fontMono
                 placeholderText: "搜索所有显示的串口"
+                placeholderTextColor: DesignSystem.textSecondary
                 onTextEdited: refreshTimer.restart()
                 onAccepted: root.next()
                 background: Rectangle {
@@ -117,9 +118,24 @@ Window {
         RowLayout {
             Layout.fillWidth: true
             spacing: 14
-            CheckBox { id: caseBox; text: "区分大小写"; onToggled: root.refresh() }
-            CheckBox { id: wholeBox; text: "全字匹配"; onToggled: root.refresh() }
-            CheckBox { id: regexBox; text: "正则表达式"; onToggled: root.refresh() }
+            CheckBox {
+                id: caseBox
+                text: "区分大小写"
+                palette.windowText: DesignSystem.textPrimary
+                onToggled: root.refresh()
+            }
+            CheckBox {
+                id: wholeBox
+                text: "全字匹配"
+                palette.windowText: DesignSystem.textPrimary
+                onToggled: root.refresh()
+            }
+            CheckBox {
+                id: regexBox
+                text: "正则表达式"
+                palette.windowText: DesignSystem.textPrimary
+                onToggled: root.refresh()
+            }
             Item { Layout.fillWidth: true }
         }
 

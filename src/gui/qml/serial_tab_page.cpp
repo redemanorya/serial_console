@@ -508,35 +508,32 @@ void SerialTabPage::reconnect()
     spdlog::info("SerialTabPage: reconnecting to {}", portName_.toStdString());
 }
 
-qint64 SerialTabPage::sendText(const QString& text, const QString& append)
+qint64 SerialTabPage::sendText(const QString& text, const QString& append,
+                              const QString& source, const QString& name)
 {
-    if (!connected_) return 0;
-
-    qint64 sent = engine_.sendText(text, append);
-    txBytes_ += sent;
-    emit txBytesChanged(txBytes_);
-
-    // 记录发送数据到日志
-    QByteArray rawData = text.toUtf8();
-    if (append == "CRLF") rawData += "\r\n";
-    else if (append == "LF") rawData += "\n";
-    else if (append == "CR") rawData += "\r";
-
-    if (sent > 0)
-        appendTxEntry(rawData.left(sent));
+    const QString ending = SerialEngine::normalizeAppend(append);
+    const QByteArray data = SerialEngine::textPayload(text, ending);
+    const qint64 sent = sendRaw(data);
+    if (sent > 0 && sent == data.size()) {
+        emit commandSent({
+            {"format", QStringLiteral("text")}, {"payload", text}, {"ending", ending},
+            {"source", source}, {"name", name}
+        });
+    }
     return sent;
 }
 
-qint64 SerialTabPage::sendHex(const QString& hex)
+qint64 SerialTabPage::sendHex(const QString& hex, const QString& source, const QString& name)
 {
-    if (!connected_) return 0;
-
-    QByteArray data = QByteArray::fromHex(hex.toUtf8().replace(' ', ""));
-    qint64 sent = engine_.sendRaw(data);
-    txBytes_ += sent;
-    emit txBytesChanged(txBytes_);
-    if (sent > 0)
-        appendTxEntry(data.left(sent));
+    const QByteArray data = QByteArray::fromHex(hex.toUtf8().replace(' ', ""));
+    const qint64 sent = sendRaw(data);
+    if (sent > 0 && sent == data.size()) {
+        emit commandSent({
+            {"format", QStringLiteral("hex")},
+            {"payload", QString::fromLatin1(data.toHex(' ').toUpper())},
+            {"ending", QStringLiteral("NONE")}, {"source", source}, {"name", name}
+        });
+    }
     return sent;
 }
 
@@ -544,11 +541,12 @@ qint64 SerialTabPage::sendRaw(const QByteArray& data)
 {
     if (!connected_) return 0;
 
-    qint64 sent = engine_.sendRaw(data);
-    txBytes_ += sent;
-    emit txBytesChanged(txBytes_);
-    if (sent > 0)
+    const qint64 sent = engine_.sendRaw(data);
+    if (sent > 0) {
+        txBytes_ += sent;
+        emit txBytesChanged(txBytes_);
         appendTxEntry(data.left(sent));
+    }
     return sent;
 }
 

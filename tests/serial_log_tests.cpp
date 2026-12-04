@@ -110,6 +110,158 @@ private slots:
                      QJsonArray{release("v2.0.0-rc10", true), release("v2.0.0-rc2", true)},
                      "2.0.0-rc1", "owner/serial_console", "-Windows-x64.zip")["latestVersion"].toString(),
                  QStringLiteral("v2.0.0-rc10"));
+        QCOMPARE(ReleaseUpdate::newestCompatible(
+                     QJsonArray{release("v2.0.0"), release("v2.0.0-rc3", true)},
+                     "2.0.0-rc3", "owner/serial_console", "-Windows-x64.zip")["latestVersion"].toString(),
+                 QStringLiteral("v2.0.0"));
+    }
+
+    void sendSettingsPreserveLegacyHistoryAndSeparatePorts()
+    {
+        QTemporaryDir directory(QDir::current().filePath("serial-console-send-XXXXXX"));
+        QVERIFY2(directory.isValid(), qPrintable(directory.errorString()));
+        const QString path = directory.filePath("settings.json");
+        {
+            QFile legacy(path);
+            QVERIFY(legacy.open(QIODevice::WriteOnly));
+            const QByteArray data = R"({"send":{"append":"LF","history":["legacy"]}})";
+            QCOMPARE(legacy.write(data), data.size());
+        }
+
+        auto& manager = ConfigManager::instance();
+        QVERIFY(manager.load(path));
+        auto& send = manager.config().send;
+        QCOMPARE(send.history, QStringList{QStringLiteral("legacy")});
+        QCOMPARE(send.append, QStringLiteral("LF"));
+        QCOMPARE(send.historyLimit, 30);
+        QVERIFY(send.recordsForPort("COM9").isEmpty());
+
+        const QVariantMap preset{
+            {"uid", QStringLiteral("command-1")}, {"name", QStringLiteral("读版本")},
+            {"note", QStringLiteral("CR 行尾")}, {"format", QStringLiteral("text")},
+            {"payload", QStringLiteral(" version ")}, {"ending", QStringLiteral("CR")}
+        };
+        send.quickCommands.append(preset);
+        const QVariantMap record{
+            {"format", QStringLiteral("hex")}, {"payload", QStringLiteral("00 FE")},
+            {"ending", QStringLiteral("NONE")}, {"source", QStringLiteral("CLI")},
+            {"timestamp", QStringLiteral("2026-12-03T00:00:00.100Z")}
+        };
+        send.addRecord("COM9", record);
+        send.addRecord("COM9", preset);
+        send.addRecord("COM9", record);
+        send.addRecord("COM30", preset);
+        send.setHistoryLimit(2);
+        QVERIFY(manager.save());
+        manager.resetToDefault();
+        QVERIFY(manager.load(path));
+
+        const auto& restored = manager.config().send;
+        QCOMPARE(restored.history, QStringList{QStringLiteral("legacy")});
+        QCOMPARE(restored.historyLimit, 2);
+        QCOMPARE(restored.quickCommands, QVariantList{preset});
+        QCOMPARE(restored.recordsForPort("COM9"), (QVariantList{record, preset}));
+        QCOMPARE(restored.recordsForPort("COM30"), QVariantList{preset});
+        manager.resetToDefault();
+    }
+
+    void quickCommandTransferRoundTripsOnlySelectedEntries()
+    {
+        const QVariantMap text{
+            {"uid", QStringLiteral("test-text")}, {"name", QStringLiteral("读取状态")},
+            {"format", QStringLiteral("text")}, {"payload", QStringLiteral(" 状态\n ")},
+            {"ending", QStringLiteral("CRLF")}, {"note", QStringLiteral("设备联调")}
+        };
+        const QVariantMap hex{
+            {"uid", QStringLiteral("test-hex")}, {"name", QStringLiteral("设备版本")},
+            {"format", QStringLiteral("hex")}, {"payload", QStringLiteral("00 A5 FF")},
+            {"ending", QStringLiteral("NONE")}, {"note", QString()}
+        };
+        QVariantMap unselected = text;
+        unselected["uid"] = QStringLiteral("unselected");
+        SendConfig source;
+        source.quickCommands = {text, unselected, hex};
+
+        QJsonDocument document;
+        const QStringList ids{QStringLiteral("test-hex"), QStringLiteral("test-text")};
+        QVERIFY(source.exportQuickCommands(ids, document).isEmpty());
+        QCOMPARE(document.object()["schema"].toString(), QStringLiteral("serial-console-quick-commands"));
+        QCOMPARE(document.object()["version"].toInt(), 1);
+        const auto commands = document.object()["commands"].toArray();
+        QCOMPARE(commands.size(), 2);
+        QCOMPARE(commands[0].toObject()["name"].toString(), text.value("name").toString());
+        QCOMPARE(commands[0].toObject()["payload"].toString(), text.value("payload").toString());
+        QVERIFY(!commands[0].toObject().contains("uid"));
+        QCOMPARE(commands[1].toObject()["payload"].toString(), hex.value("payload").toString());
+
+        SendConfig target;
+        target.quickCommands = {text};
+        QVERIFY(target.importQuickCommands(QJsonDocument::fromJson(document.toJson())).isEmpty());
+        QCOMPARE(target.quickCommands.size(), 3);
+        QCOMPARE(target.quickCommands.first().toMap(), text);
+        QVariantMap importedText = target.quickCommands[1].toMap();
+        QVariantMap importedHex = target.quickCommands[2].toMap();
+        const QString textId = importedText.take("uid").toString();
+        const QString hexId = importedHex.take("uid").toString();
+        QVERIFY(!textId.isEmpty() && !hexId.isEmpty() && textId != hexId);
+        QVERIFY(textId != text.value("uid").toString());
+        QVERIFY(hexId != hex.value("uid").toString());
+        QVariantMap expectedText = text;
+        QVariantMap expectedHex = hex;
+        expectedText.remove("uid");
+        expectedHex.remove("uid");
+        QCOMPARE(importedText, expectedText);
+        QCOMPARE(importedHex, expectedHex);
+    }
+
+    void invalidQuickCommandFileDoesNotPartiallyAppend()
+    {
+        const QJsonObject valid{
+            {"name", QStringLiteral("测试")}, {"format", QStringLiteral("text")},
+            {"payload", QStringLiteral("status")}, {"ending", QStringLiteral("LF")}
+        };
+        QJsonObject invalid = valid;
+        invalid["format"] = QStringLiteral("hex");
+        invalid["payload"] = QStringLiteral("ABC");
+        invalid["ending"] = QStringLiteral("NONE");
+
+        SendConfig state;
+        const QJsonObject document{
+            {"schema", QStringLiteral("serial-console-quick-commands")}, {"version", 1},
+            {"commands", QJsonArray{valid, invalid}}
+        };
+        QVERIFY(!state.importQuickCommands(QJsonDocument(document)).isEmpty());
+        QVERIFY(state.quickCommands.isEmpty());
+
+        QJsonObject newer = document;
+        newer["version"] = 2;
+        QVERIFY(!state.importQuickCommands(QJsonDocument(newer)).isEmpty());
+        QJsonObject invalidType = valid;
+        invalidType["payload"] = true;
+        newer["version"] = 1;
+        newer["commands"] = QJsonArray{invalidType};
+        QVERIFY(!state.importQuickCommands(QJsonDocument(newer)).isEmpty());
+        QVERIFY(state.quickCommands.isEmpty());
+        QJsonDocument unused;
+        QVERIFY(!state.exportQuickCommands({}, unused).isEmpty());
+        QVERIFY(!state.exportQuickCommands({QStringLiteral("missing")}, unused).isEmpty());
+        QVERIFY(unused.isNull());
+    }
+
+    void textSendPayloadPreservesSelectedEnding()
+    {
+        const QString text = QStringLiteral(" 发送 ");
+        QCOMPARE(SerialEngine::textPayload(text, "NONE"), text.toUtf8());
+        QCOMPARE(SerialEngine::textPayload(text, "LF"), text.toUtf8() + '\n');
+        QCOMPARE(SerialEngine::textPayload(text, "CR"), text.toUtf8() + '\r');
+        QCOMPARE(SerialEngine::textPayload(text, "CRLF"), text.toUtf8() + "\r\n");
+        QCOMPARE(SerialEngine::textPayload(text, "unknown"), text.toUtf8() + "\r\n");
+
+        SerialTabPage disconnected;
+        QSignalSpy sent(&disconnected, &SerialTabPage::commandSent);
+        QCOMPARE(disconnected.sendText(text, "NONE"), 0);
+        QCOMPARE(disconnected.sendHex("00 FE"), 0);
+        QCOMPARE(sent.count(), 0);
     }
 
     void displaySettingsSurviveReload()

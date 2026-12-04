@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QRegularExpression>
 #include <QVariantList>
+#include <QVariantMap>
 #include <deque>
 
 // ── 日志列表模型 (供 QML ListView 使用) ─────────────────
@@ -129,8 +130,12 @@ public:
 
     // QML 可调用方法
     Q_INVOKABLE void reconnect();
-    Q_INVOKABLE qint64 sendText(const QString& text, const QString& append);
-    Q_INVOKABLE qint64 sendHex(const QString& hex);
+    Q_INVOKABLE qint64 sendText(const QString& text, const QString& append,
+                               const QString& source = QStringLiteral("GUI"),
+                               const QString& name = QString());
+    Q_INVOKABLE qint64 sendHex(const QString& hex,
+                              const QString& source = QStringLiteral("GUI"),
+                              const QString& name = QString());
     Q_INVOKABLE qint64 sendRaw(const QByteArray& data);
     Q_INVOKABLE void setFilter(const QString& keyword);
     Q_INVOKABLE void setReceiveDisplayMode(int mode);
@@ -162,6 +167,7 @@ signals:
     void portNameChanged();
     void serialConfigChanged();
     void logEntryCreated(const LogEntry& entry);
+    void commandSent(const QVariantMap& command);
     void rawDataReceived(const QByteArray& data, const QString& port,
                          const QString& timestamp);
 

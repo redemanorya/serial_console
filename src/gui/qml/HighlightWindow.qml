@@ -121,6 +121,7 @@ Window {
                     Layout.fillWidth: true
                     text: ruleRow.pattern
                     placeholderText: "输入关键词"
+                    placeholderTextColor: DesignSystem.textSecondary
                     color: DesignSystem.textPrimary
                     selectByMouse: true
                     font.family: DesignSystem.fontMono
@@ -136,6 +137,7 @@ Window {
                 }
                 CheckBox {
                     text: "正则"
+                    palette.windowText: DesignSystem.textPrimary
                     checked: ruleRow.regularExpression
                     onToggled: {
                         rulesModel.setProperty(ruleRow.index, "regularExpression", checked)

@@ -5,7 +5,9 @@
 #include <QStringList>
 #include <QVector>
 #include <QJsonObject>
+#include <QJsonDocument>
 #include <QSerialPort>
+#include <QVariantMap>
 #include "serial_engine.h"
 #include "tab_type.h"
 
@@ -72,8 +74,21 @@ struct DisplayConfig {
 };
 
 struct SendConfig {
+    static constexpr int DefaultHistoryLimit = 30;
+    static constexpr int MaxHistoryLimit = 500;
+
     QStringList history;
     QString append = "CRLF";
+    QVariantList quickCommands;
+    QVariantMap portHistory;
+    int historyLimit = DefaultHistoryLimit;
+
+    QVariantList recordsForPort(const QString& port) const;
+    void addRecord(const QString& port, const QVariantMap& record);
+    void setHistoryLimit(int limit);
+    static QString normalizeQuickCommand(const QVariantMap& command, QVariantMap& normalized);
+    QString importQuickCommands(const QJsonDocument& document);
+    QString exportQuickCommands(const QStringList& ids, QJsonDocument& document) const;
 };
 
 struct AppConfig {

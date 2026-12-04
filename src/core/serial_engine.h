@@ -33,6 +33,8 @@ public:
     qint64 sendText(const QString& data, const QString& append = "CRLF");
     qint64 sendHex(const QByteArray& data);
     qint64 sendRaw(const QByteArray& data);
+    static QString normalizeAppend(const QString& append);
+    static QByteArray textPayload(const QString& data, const QString& append);
     void setAutoReconnect(bool enabled);
 
     QString portName() const;
@@ -51,7 +53,6 @@ private:
     bool autoReconnect_ = false;
     std::atomic<bool> isOpen_{false};
 
-    QByteArray buildAppend(const QString& append) const;
 };
 
 #endif

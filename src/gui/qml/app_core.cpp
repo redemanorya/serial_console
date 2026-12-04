@@ -11,7 +11,11 @@
 #include <QGuiApplication>
 #include <QWindow>
 #include <QColor>
+#include <QFile>
+#include <QSaveFile>
 #include <QProcessEnvironment>
+#include <QUuid>
+#include <algorithm>
 #include <spdlog/spdlog.h>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -45,6 +49,165 @@ AppCore::AppCore(QObject* parent)
     uptimeTimer_ = new QTimer(this);
     uptimeTimer_->setInterval(1000);
     connect(uptimeTimer_, &QTimer::timeout, this, &AppCore::updateStatus);
+
+    sendHistorySaveTimer_.setSingleShot(true);
+    sendHistorySaveTimer_.setInterval(400);
+    connect(&sendHistorySaveTimer_, &QTimer::timeout, this, &AppCore::saveSendConfig);
+    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [this]() {
+        if (sendHistoryDirty_)
+            saveSendConfig();
+    });
+}
+
+QVariantList AppCore::quickCommands() const
+{
+    return ConfigManager::instance().config().send.quickCommands;
+}
+
+int AppCore::sendHistoryLimit() const
+{
+    return ConfigManager::instance().config().send.historyLimit;
+}
+
+QVariantList AppCore::sendHistory(const QString& port) const
+{
+    return ConfigManager::instance().config().send.recordsForPort(port);
+}
+
+QString AppCore::saveQuickCommand(const QVariantMap& command)
+{
+    const QString uid = command.value("uid").toString();
+    QVariantMap saved;
+    const QString issue = SendConfig::normalizeQuickCommand(command, saved);
+    if (!issue.isEmpty())
+        return issue;
+
+    auto& commands = ConfigManager::instance().config().send.quickCommands;
+    const QVariantList previous = commands;
+    saved.insert("uid", uid.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : uid);
+    if (uid.isEmpty()) {
+        commands.append(saved);
+    } else {
+        auto it = std::find_if(commands.begin(), commands.end(), [&uid](const QVariant& value) {
+            return value.toMap().value("uid").toString() == uid;
+        });
+        if (it == commands.end())
+            return tr("这条快捷命令已不存在。");
+        *it = saved;
+    }
+    if (!saveSendConfig()) {
+        commands = previous;
+        return tr("无法写入配置文件。");
+    }
+    emit quickCommandsChanged();
+    return {};
+}
+
+QString AppCore::removeQuickCommand(const QString& uid)
+{
+    auto& commands = ConfigManager::instance().config().send.quickCommands;
+    const QVariantList previous = commands;
+    const auto it = std::find_if(commands.cbegin(), commands.cend(), [&uid](const QVariant& value) {
+        return value.toMap().value("uid").toString() == uid;
+    });
+    if (it == commands.cend())
+        return tr("这条快捷命令已不存在。");
+    commands.erase(it);
+    if (!saveSendConfig()) {
+        commands = previous;
+        return tr("无法写入配置文件。");
+    }
+    emit quickCommandsChanged();
+    return {};
+}
+
+QString AppCore::importQuickCommands(const QUrl& fileUrl)
+{
+    const QString path = fileUrl.toLocalFile();
+    if (path.isEmpty())
+        return tr("请选择本机的 JSON 文件。");
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return tr("无法打开快捷命令文件。%1").arg(file.errorString());
+    const QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError)
+        return tr("无法读取快捷命令文件。%1").arg(file.errorString());
+
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError)
+        return tr("JSON 格式有误。%1").arg(parseError.errorString());
+
+    auto& send = ConfigManager::instance().config().send;
+    const QVariantList previous = send.quickCommands;
+    const QString issue = send.importQuickCommands(document);
+    if (!issue.isEmpty())
+        return issue;
+    if (!saveSendConfig()) {
+        send.quickCommands = previous;
+        return tr("无法保存导入的快捷命令。");
+    }
+    emit quickCommandsChanged();
+    return {};
+}
+
+QString AppCore::exportQuickCommands(const QUrl& fileUrl, const QStringList& ids) const
+{
+    const QString path = fileUrl.toLocalFile();
+    if (path.isEmpty())
+        return tr("请选择本机的 JSON 保存位置。");
+
+    QJsonDocument document;
+    const QString issue = ConfigManager::instance().config().send.exportQuickCommands(ids, document);
+    if (!issue.isEmpty())
+        return issue;
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return tr("无法打开导出文件。%1").arg(file.errorString());
+    const QByteArray data = document.toJson(QJsonDocument::Indented);
+    if (file.write(data) != data.size() || !file.commit())
+        return tr("无法保存导出文件。%1").arg(file.errorString());
+    return {};
+}
+
+QString AppCore::setSendHistoryLimit(int limit)
+{
+    if (limit < 1 || limit > maxSendHistoryLimit())
+        return tr("每个串口可保留 1 到 %1 条发送记录。").arg(maxSendHistoryLimit());
+    auto& send = ConfigManager::instance().config().send;
+    if (send.historyLimit == limit)
+        return {};
+
+    const SendConfig previous = send;
+    send.setHistoryLimit(limit);
+    if (!saveSendConfig()) {
+        send = previous;
+        return tr("无法写入配置文件。");
+    }
+    emit sendHistoryLimitChanged();
+    emit sendHistoryChanged();
+    return {};
+}
+
+void AppCore::recordSentCommand(const QString& port, QVariantMap command)
+{
+    command.insert("timestamp", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    ConfigManager::instance().config().send.addRecord(port, command);
+    sendHistoryDirty_ = true;
+    if (!sendHistorySaveTimer_.isActive())
+        sendHistorySaveTimer_.start();
+    emit sendHistoryChanged();
+}
+
+bool AppCore::saveSendConfig()
+{
+    if (!ConfigManager::instance().save())
+        return false;
+    sendHistorySaveTimer_.stop();
+    sendHistoryDirty_ = false;
+    return true;
 }
 
 int AppCore::serialTabCount() const
@@ -189,6 +352,9 @@ void AppCore::addTab(TabPage* page)
             connect(sp, &SerialTabPage::logEntryCreated, this,
                     [this](const LogEntry& entry) {
                 if (ipcServer_) ipcServer_->broadcastLog(entry, TabType::Serial);
+            });
+            connect(sp, &SerialTabPage::commandSent, this, [this, sp](const QVariantMap& command) {
+                recordSentCommand(sp->portName(), command);
             });
             connect(sp, &SerialTabPage::rawDataReceived, this,
                     [this](const QByteArray& data, const QString& port,
@@ -1248,7 +1414,7 @@ void AppCore::onIpcCommand(const QString& clientId, const QString& cmd,
 
         if (cmd == "send_text") {
             QString text = params["data"].toString();
-            qint64 sent = sp->sendText(text, params["append"].toString("CRLF"));
+            qint64 sent = sp->sendText(text, params["append"].toString("CRLF"), QStringLiteral("CLI"));
             data["sent_bytes"] = sent;
             data["message"] = sent > 0 ? "Sent" : "Serial port is not connected";
             ipcServer_->sendResponse(clientId, reqId, sent > 0, data);
@@ -1257,7 +1423,7 @@ void AppCore::onIpcCommand(const QString& clientId, const QString& cmd,
 
         if (cmd == "send_hex") {
             QString hexStr = params["data"].toString();
-            qint64 sent = sp->sendHex(hexStr);
+            qint64 sent = sp->sendHex(hexStr, QStringLiteral("CLI"));
             data["sent_bytes"] = sent;
             data["message"] = sent > 0 ? "HEX sent" : "Serial port is not connected";
             ipcServer_->sendResponse(clientId, reqId, sent > 0, data);

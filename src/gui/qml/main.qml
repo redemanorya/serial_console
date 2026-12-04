@@ -81,6 +81,8 @@ ApplicationWindow {
         if (connectionWizard.opened) connectionWizard.close()
         else if (settingsDialog.opened) settingsDialog.close()
         else if (serialLimitDialog.opened) serialLimitDialog.close()
+        else if (sendCommandEditor.visible) sendCommandEditor.close()
+        else if (sendCommandPopup.visible) sendCommandPopup.dismiss()
         else if (aboutDialog.visible) aboutDialog.hide()
     }
 
@@ -269,83 +271,11 @@ ApplicationWindow {
                 anchors.fill: parent
                 spacing: 0
 
-                // Logo 区 (h=48)
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 48
-                    color: "transparent"
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: DesignSystem.spaceLg
-                        anchors.rightMargin: DesignSystem.spaceSm
-                        spacing: DesignSystem.spaceSm
-
-                        // 应用图标
-                        Item {
-                            width: 36; height: 36
-                            Image {
-                                anchors.fill: parent
-                                anchors.margins: 1
-                                source: "qrc:/icons/logo-ui.png"
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                mipmap: true
-                                sourceSize.width: 144
-                                sourceSize.height: 144
-                            }
-                        }
-
-                        ColumnLayout {
-                            spacing: 0
-                            Text {
-                                text: "串口平台"
-                                color: DesignSystem.accentHover
-                                font.family: DesignSystem.fontHead
-                                font.pixelSize: 16
-                                font.bold: true
-                            }
-                            Text {
-                                text: "Serial Console"
-                                color: DesignSystem.textSecondary
-                                font.pixelSize: 9
-                                font.letterSpacing: 1.5
-                            }
-                        }
-
-                        Item { Layout.fillWidth: true }
-
-                        // Tab 计数徽章
-                        Rectangle {
-                            width: 20; height: 20; radius: DesignSystem.radiusSm
-                            color: DesignSystem.bgTertiary
-                            visible: appCore.tabModel && appCore.tabModel.count > 0
-                            Text {
-                                anchors.centerIn: parent
-                                text: appCore.tabModel ? appCore.tabModel.count : "0"
-                                color: DesignSystem.textSecondary
-                                font.family: DesignSystem.fontMono
-                                font.pixelSize: 10
-                                font.bold: true
-                            }
-                        }
-                    }
-                }
-
-                // 分隔线
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: DesignSystem.spaceLg
-                    Layout.rightMargin: DesignSystem.spaceLg
-                    height: 1
-                    color: DesignSystem.border
-                }
-
                 // "我的会话" 标题 + 新建按钮
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 36
-                    Layout.topMargin: DesignSystem.spaceMd
+                    Layout.topMargin: DesignSystem.spaceXs
                     color: "transparent"
 
                     RowLayout {
@@ -924,16 +854,19 @@ ApplicationWindow {
                             Component {
                                 id: serialContent
                                 SerialTab {
+                                    id: serialPane
                                     objectName: "serialPane"
                                     tabPage: tabLoader.page
                                     activePane: tabLoader.current
                                     sharedTimestamps: root.sharedTimestamps
                                     logFontColor: appCore.logFontColor
                                     highlightRules: root.sharedHighlightRules
+                                    commandUiVisible: sendCommandPopup.visible || sendCommandEditor.visible
                                     onActivateRequested: {
                                         if (!tabLoader.current) appCore.setCurrentTab(tabLoader.tabIndex)
                                     }
                                     onCloseRequested: appCore.closeTab(tabLoader.tabIndex)
+                                    onCommandsRequested: (anchor) => sendCommandPopup.toggleFor(serialPane, anchor)
                                     onSessionMenuRequested: {
                                         serialPaneMenu.page = tabLoader.page
                                         serialPaneMenu.popup()
@@ -1030,6 +963,18 @@ ApplicationWindow {
         id: highlightSettings
         category: "serial-log-highlights"
         property string rulesJson: ""
+    }
+
+    SendCommandPopup {
+        id: sendCommandPopup
+        parent: anchorItem || Overlay.overlay
+        editor: sendCommandEditor
+    }
+
+    SendCommandEditor {
+        id: sendCommandEditor
+        parent: Overlay.overlay
+        z: 2
     }
 
     SearchWindow {

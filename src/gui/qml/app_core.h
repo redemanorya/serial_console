@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QDateTime>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantMap>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -188,6 +189,9 @@ class AppCore : public QObject {
     Q_PROPERTY(QObject* tabModel READ tabModel CONSTANT)
     Q_PROPERTY(QObject* savedPorts READ savedPorts CONSTANT)
     Q_PROPERTY(QStringList availableSerialPorts READ availableSerialPorts NOTIFY availableSerialPortsChanged)
+    Q_PROPERTY(QVariantList quickCommands READ quickCommands NOTIFY quickCommandsChanged)
+    Q_PROPERTY(int sendHistoryLimit READ sendHistoryLimit NOTIFY sendHistoryLimitChanged)
+    Q_PROPERTY(int maxSendHistoryLimit READ maxSendHistoryLimit CONSTANT)
 
 public:
     explicit AppCore(QObject* parent = nullptr);
@@ -206,6 +210,9 @@ public:
     QObject* tabModel() { return &tabModel_; }
     QObject* savedPorts() { return &savedPortModel_; }
     QStringList availableSerialPorts() const { return availablePorts_; }
+    QVariantList quickCommands() const;
+    int sendHistoryLimit() const;
+    int maxSendHistoryLimit() const { return SendConfig::MaxHistoryLimit; }
 
     void init(QQmlApplicationEngine* engine);
 
@@ -223,6 +230,12 @@ public:
     Q_INVOKABLE int indexOfTabPage(QObject* page) const;
     Q_INVOKABLE void applyWindowTheme(QObject* window, bool dark, const QString& caption,
                                       const QString& text);
+    Q_INVOKABLE QVariantList sendHistory(const QString& port) const;
+    Q_INVOKABLE QString saveQuickCommand(const QVariantMap& command);
+    Q_INVOKABLE QString removeQuickCommand(const QString& uid);
+    Q_INVOKABLE QString importQuickCommands(const QUrl& fileUrl);
+    Q_INVOKABLE QString exportQuickCommands(const QUrl& fileUrl, const QStringList& ids) const;
+    Q_INVOKABLE QString setSendHistoryLimit(int limit);
 
     // Tab 右键菜单操作
     Q_INVOKABLE void renameTab(int index, const QString& name);
@@ -262,6 +275,9 @@ signals:
     void serialTabLimitReached();
     void logFontColorChanged();
     void availableSerialPortsChanged();
+    void quickCommandsChanged();
+    void sendHistoryChanged();
+    void sendHistoryLimitChanged();
     void wizardRequested(int initialPage);
     void settingsRequested();
     void aboutRequested();
@@ -288,6 +304,8 @@ private:
     void saveSessionPort(const SavedPort& sp);
     SerialTabPage* resolveSerialTab(const QJsonObject& params,
                                     int* tabIndex = nullptr) const;
+    void recordSentCommand(const QString& port, QVariantMap command);
+    bool saveSendConfig();
 
     IPCServer* ipcServer_;
     TabModel tabModel_;
@@ -315,6 +333,8 @@ private:
     QHash<TabPage*, QJsonObject> tabConnParams_;
     QHash<TabPage*, QDateTime> tabConnectTimes_;
     QTimer* uptimeTimer_;
+    QTimer sendHistorySaveTimer_;
+    bool sendHistoryDirty_ = false;
 };
 
 #endif
