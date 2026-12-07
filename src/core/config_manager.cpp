@@ -212,6 +212,8 @@ bool ConfigManager::load(const QString& path)
     config_.display.fontSize = display["font_size"].toInt(12);
     config_.display.logFontColor = display["log_font_color"].toString();
     config_.display.bufferSize = display["buffer_size"].toInt(10000);
+    config_.display.maxSerialTabs = qBound(1, display["max_serial_tabs"].toInt(DisplayConfig::DefaultMaxSerialTabs),
+                                          DisplayConfig::MaxSerialTabs);
     config_.display.autoScroll = display["auto_scroll"].toBool(true);
     config_.display.autoReconnect = display["auto_reconnect"].toBool(true);
     config_.display.autoCheckUpdate = display["auto_check_update"].toBool(true);
@@ -263,6 +265,7 @@ bool ConfigManager::load(const QString& path)
         }
         saved.name = sp["name"].toString();
         saved.port = sp["port"].toString();
+        saved.showTimestamp = sp["show_timestamp"].toBool(true);
         saved.baudrate = sp["baudrate"].toInt(115200);
         int db = sp["databits"].toInt(8);
         if (db != 5 && db != 6 && db != 7 && db != 8) {
@@ -310,6 +313,7 @@ bool ConfigManager::save(const QString& path)
     display["font_size"] = config_.display.fontSize;
     display["log_font_color"] = config_.display.logFontColor;
     display["buffer_size"] = config_.display.bufferSize;
+    display["max_serial_tabs"] = config_.display.maxSerialTabs;
     display["auto_scroll"] = config_.display.autoScroll;
     display["auto_reconnect"] = config_.display.autoReconnect;
     display["auto_check_update"] = config_.display.autoCheckUpdate;
@@ -369,6 +373,8 @@ bool ConfigManager::save(const QString& path)
         sp["type"] = tabTypeToString(s.type);
         sp["name"] = s.name;
         sp["port"] = s.port;
+        if (s.type == TabType::Serial)
+            sp["show_timestamp"] = s.showTimestamp;
         sp["baudrate"] = s.baudrate;
         sp["databits"] = static_cast<int>(s.databits);
         switch (s.parity) {

@@ -20,6 +20,7 @@ struct SavedPort {
     QSerialPort::Parity parity = QSerialPort::NoParity;
     QSerialPort::StopBits stopbits = QSerialPort::OneStop;
     QSerialPort::FlowControl flowcontrol = QSerialPort::NoFlowControl;
+    bool showTimestamp = true;
     QJsonObject extra;
 
     QString summary() const {
@@ -61,12 +62,16 @@ struct TabConfig {
 };
 
 struct DisplayConfig {
+    static constexpr int DefaultMaxSerialTabs = 4;
+    static constexpr int MaxSerialTabs = 8;
+
     QString theme = "dark";
     bool showTimestamp = true;
     bool hexMode = false;
     int fontSize = 12;
     QString logFontColor;  // 空字符串表示使用主题默认日志颜色
     int bufferSize = 10000;
+    int maxSerialTabs = DefaultMaxSerialTabs;
     bool autoScroll = true;
     bool autoReconnect = true;
     bool autoCheckUpdate = true;   // 自动检查更新 (默认开启)

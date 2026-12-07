@@ -183,7 +183,8 @@ class AppCore : public QObject {
     Q_PROPERTY(bool hasActiveTab READ hasActiveTab NOTIFY hasActiveTabChanged)
     Q_PROPERTY(int currentTabIndex READ currentTabIndex NOTIFY currentTabIndexChanged)
     Q_PROPERTY(int serialTabCount READ serialTabCount NOTIFY serialTabCountChanged)
-    Q_PROPERTY(int maxSerialTabs READ maxSerialTabs CONSTANT)
+    Q_PROPERTY(int maxSerialTabs READ maxSerialTabs NOTIFY maxSerialTabsChanged)
+    Q_PROPERTY(int serialTabLimit READ serialTabLimit CONSTANT)
     Q_PROPERTY(QString logFontColor READ logFontColor NOTIFY logFontColorChanged)
     Q_PROPERTY(bool updateCheckInProgress READ updateCheckInProgress NOTIFY updateCheckInProgressChanged)
     Q_PROPERTY(QObject* tabModel READ tabModel CONSTANT)
@@ -204,7 +205,8 @@ public:
     bool hasActiveTab() const { return hasActiveTab_; }
     int currentTabIndex() const { return currentTabIdx_; }
     int serialTabCount() const;
-    int maxSerialTabs() const { return 3; }
+    int maxSerialTabs() const;
+    int serialTabLimit() const { return DisplayConfig::MaxSerialTabs; }
     QString logFontColor() const;
     bool updateCheckInProgress() const { return updateCheckInProgress_; }
     QObject* tabModel() { return &tabModel_; }
@@ -242,7 +244,7 @@ public:
     Q_INVOKABLE void toggleConnection(int index);
     Q_INVOKABLE void deleteSavedPortForTab(int index);
     Q_INVOKABLE int findSavedPortForTab(int index) const;
-    Q_INVOKABLE void reconfigureTab(int index, const QJsonObject& newParams);
+    Q_INVOKABLE bool reconfigureTab(int index, const QJsonObject& newParams);
 
     // 会话列表右键菜单操作
     Q_INVOKABLE int findTabForSavedPort(int savedIndex) const;
@@ -272,6 +274,7 @@ signals:
     void hasActiveTabChanged();
     void currentTabIndexChanged();
     void serialTabCountChanged();
+    void maxSerialTabsChanged();
     void serialTabLimitReached();
     void logFontColorChanged();
     void availableSerialPortsChanged();

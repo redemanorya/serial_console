@@ -220,6 +220,11 @@ int AppCore::serialTabCount() const
     return count;
 }
 
+int AppCore::maxSerialTabs() const
+{
+    return ConfigManager::instance().config().display.maxSerialTabs;
+}
+
 bool AppCore::canOpenSerialTab()
 {
     if (serialTabCount() < maxSerialTabs())
@@ -261,7 +266,7 @@ void AppCore::init(QQmlApplicationEngine* engine)
 
     // 启动 IPC 服务器
     ipcServer_ = new IPCServer(this);
-    ipcServer_->start();
+    ipcServer_->start(ConfigManager::instance().config().ipcName);
     connect(ipcServer_, &IPCServer::commandReceived,
             this, &AppCore::onIpcCommand);
 
@@ -335,6 +340,11 @@ void AppCore::saveSessionPort(const SavedPort& sp)
 
 // ── Tab 管理 ─────────────────────────────────────────────
 
+static bool matchesSerialPort(const SavedPort& saved, const QString& port)
+{
+    return saved.type == TabType::Serial && saved.port.compare(port, Qt::CaseInsensitive) == 0;
+}
+
 void AppCore::addTab(TabPage* page)
 {
     spdlog::debug("AppCore::addTab: type={}, title={}",
@@ -349,6 +359,23 @@ void AppCore::addTab(TabPage* page)
         if (sp) {
             const auto& display = ConfigManager::instance().config().display;
             sp->applyLogSettings(display.bufferSize, display.autoScroll);
+            for (const auto& saved : ConfigManager::instance().config().savedPorts) {
+                if (!matchesSerialPort(saved, sp->portName())) continue;
+                sp->setShowTimestamp(saved.showTimestamp);
+                break;
+            }
+            connect(sp, &SerialTabPage::showTimestampChanged, this, [sp]() {
+                auto& manager = ConfigManager::instance();
+                bool changed = false;
+                for (auto& saved : manager.config().savedPorts) {
+                    if (!matchesSerialPort(saved, sp->portName()) ||
+                        saved.showTimestamp == sp->showTimestamp()) continue;
+                    saved.showTimestamp = sp->showTimestamp();
+                    changed = true;
+                }
+                if (changed)
+                    manager.save();
+            });
             connect(sp, &SerialTabPage::logEntryCreated, this,
                     [this](const LogEntry& entry) {
                 if (ipcServer_) ipcServer_->broadcastLog(entry, TabType::Serial);
@@ -500,6 +527,7 @@ void AppCore::confirmConnection(const QJsonObject& params)
         auto* page = new SerialTabPage(this);
         page->setPortName(sp.port);
         addTab(page);
+        sp.showTimestamp = page->showTimestamp();
 
         QJsonObject connParams;
         connParams["port"] = sp.port;
@@ -858,6 +886,7 @@ bool AppCore::saveSettings(const QVariantMap& settings)
     display.theme = theme == "light" ? "light" : "dark";
     display.fontSize = qBound(10, settings.value("fontSize", display.fontSize).toInt(), 18);
     display.bufferSize = qBound(100, settings.value("maxLogLines", display.bufferSize).toInt(), 1000000);
+    display.maxSerialTabs = qBound(1, settings.value("maxSerialTabs", display.maxSerialTabs).toInt(), serialTabLimit());
     display.autoScroll = settings.value("autoScroll", display.autoScroll).toBool();
     display.logFontColor = normalizedLogFontColor(settings.value("logFontColor", display.logFontColor).toString());
     display.autoCheckUpdate = settings.value("autoCheckUpdate", display.autoCheckUpdate).toBool();
@@ -873,6 +902,8 @@ bool AppCore::saveSettings(const QVariantMap& settings)
     }
     if (normalizedLogFontColor(previous.logFontColor) != display.logFontColor)
         emit logFontColorChanged();
+    if (previous.maxSerialTabs != display.maxSerialTabs)
+        emit maxSerialTabsChanged();
     return true;
 }
 
@@ -883,6 +914,7 @@ static QVariantMap settingsMap(const DisplayConfig& display)
         {"fontSize", display.fontSize},
         {"logFontColor", normalizedLogFontColor(display.logFontColor)},
         {"maxLogLines", qBound(100, display.bufferSize, 1000000)},
+        {"maxSerialTabs", display.maxSerialTabs},
         {"autoScroll", display.autoScroll},
         {"hexMode", display.hexMode},
         {"showTimestamp", display.showTimestamp},
@@ -1359,7 +1391,8 @@ void AppCore::onIpcCommand(const QString& clientId, const QString& cmd,
         }
         if (serialTabCount() >= maxSerialTabs()) {
             ipcServer_->sendResponse(clientId, reqId, false,
-                                     QJsonObject{{"error", "At most 3 serial sessions can be open"}});
+                                     QJsonObject{{"error", QStringLiteral("At most %1 serial sessions can be open")
+                                                               .arg(maxSerialTabs())}});
             return;
         }
         int baud = params["baudrate"].toInt(115200);
@@ -1388,6 +1421,7 @@ void AppCore::onIpcCommand(const QString& clientId, const QString& cmd,
         spEntry.parity = static_cast<QSerialPort::Parity>(c["parity"].toInt(0));
         spEntry.stopbits = static_cast<QSerialPort::StopBits>(c["stop_bits"].toInt(1));
         spEntry.name.clear();  // summary 显示为端口名
+        spEntry.showTimestamp = sp->showTimestamp();
         saveSessionPort(spEntry);
 
         data["message"] = "Connecting...";
@@ -1567,15 +1601,18 @@ void AppCore::deleteSavedPortForTab(int index)
     }
 }
 
-void AppCore::reconfigureTab(int index, const QJsonObject& newParams)
+bool AppCore::reconfigureTab(int index, const QJsonObject& newParams)
 {
     SerialTabPage* page = qobject_cast<SerialTabPage*>(tabModel_.tabAt(index));
     if (!page) {
         spdlog::warn("AppCore::reconfigureTab: tab {} is not a serial tab", index);
-        return;
+        return false;
     }
 
-    QString newPort = newParams["port"].toString();
+    const QString newPort = newParams["port"].toString();
+    if (newPort.isEmpty()) return false;
+    if (auto* existing = resolveSerialTab(QJsonObject{{"port", newPort}}); existing && existing != page)
+        return false;
     int newBaud = newParams["baud"].toInt(115200);
     int newDataBits = newParams["data_bits"].toInt(8);
     int newParity = newParams["parity"].toInt(0);
@@ -1583,6 +1620,8 @@ void AppCore::reconfigureTab(int index, const QJsonObject& newParams)
 
     spdlog::info("AppCore::reconfigureTab: index={}, port={}, baud={}, {}N{}",
                  index, newPort.toStdString(), newBaud, newDataBits, newStopBits);
+
+    const int savedIdx = findSavedPortForTab(index);
 
     // 1. 断开当前连接 (closeConnection 内部同步等待引擎关闭)
     bool wasConnected = page->isConnected();
@@ -1607,16 +1646,14 @@ void AppCore::reconfigureTab(int index, const QJsonObject& newParams)
     tabConnectTimes_[page] = QDateTime::currentDateTime();
 
     // 5. 同步更新已保存会话
-    int savedIdx = findSavedPortForTab(index);
     if (savedIdx >= 0) {
-        SavedPort sp;
-        sp.type = TabType::Serial;
-        sp.name = ConfigManager::instance().config().savedPorts[savedIdx].name;
+        SavedPort sp = ConfigManager::instance().config().savedPorts[savedIdx];
         sp.port = newPort;
         sp.baudrate = newBaud;
         sp.databits = static_cast<QSerialPort::DataBits>(newDataBits);
         sp.parity = static_cast<QSerialPort::Parity>(newParity);
         sp.stopbits = static_cast<QSerialPort::StopBits>(newStopBits);
+        sp.showTimestamp = page->showTimestamp();
         ConfigManager::instance().updateSavedPort(savedIdx, sp);
         savedPortModel_.load();
         refreshSavedPortConnected();
@@ -1626,14 +1663,12 @@ void AppCore::reconfigureTab(int index, const QJsonObject& newParams)
     updateStatus();
 
     // 7. 重新连接 — 先插入分隔线，再重连
-    const char* parityChars[] = {"N", "O", "E", "M", "S"};
-    const char* parityStr = (newParity >= 0 && newParity <= 4) ? parityChars[newParity] : "N";
-    QString sepText = QString::fromUtf8("--- 已重连 @ %1 %2%3%4 ---")
-        .arg(newBaud).arg(newDataBits).arg(parityStr).arg(newStopBits);
+    const QString sepText = QString::fromUtf8("--- 已重连 @ %1 ---").arg(page->serialConfigText());
     page->insertSeparator(sepText);
     page->reconnect();
 
     spdlog::info("AppCore::reconfigureTab: done, reconnecting with new params");
+    return true;
 }
 
 // ── 会话列表右键菜单操作 ──────────────────────────────────

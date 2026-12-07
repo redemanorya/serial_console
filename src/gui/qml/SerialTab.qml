@@ -14,13 +14,13 @@ Rectangle {
 
     property var tabPage: null
     property bool activePane: false
-    property bool sharedTimestamps: true
     property string logFontColor: ""
     property var highlightRules: []
     property bool commandUiVisible: false
     signal activateRequested()
     signal closeRequested()
     signal sessionMenuRequested()
+    signal reconfigureRequested()
     signal commandsRequested(Item anchor)
     property bool selecting: false
     property int selStartRow: -1
@@ -126,11 +126,9 @@ Rectangle {
 
     onTabPageChanged: {
         applyThemeToModel()
-        updateTimestamps()
         updateHighlights()
         updateLogFontColor()
     }
-    onSharedTimestampsChanged: updateTimestamps()
     onHighlightRulesChanged: updateHighlights()
     onLogFontColorChanged: updateLogFontColor()
 
@@ -138,8 +136,9 @@ Rectangle {
         if (root.tabPage) root.tabPage.logModel.logFontColor = root.logFontColor
     }
 
-    function updateTimestamps() {
-        if (root.tabPage) root.tabPage.setShowTimestamp(root.sharedTimestamps)
+    Connections {
+        target: root.tabPage
+        function onShowTimestampChanged() { root.clearSelection() }
     }
 
     function updateHighlights() {
@@ -197,6 +196,12 @@ Rectangle {
                     font.pixelSize: DesignSystem.fontSizeSm
                 }
                 ToolBtn {
+                    objectName: "serialPaneConfigure"
+                    text: DesignSystem.iconSettings
+                    tooltip: "更改配置"
+                    onClicked: root.reconfigureRequested()
+                }
+                ToolBtn {
                     text: DesignSystem.iconClose
                     tooltip: "关闭此串口会话"
                     dangerColor: true
@@ -215,13 +220,13 @@ Rectangle {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: DesignSystem.spaceSm
-                anchors.rightMargin: DesignSystem.spaceSm
-                spacing: 4
+                anchors.leftMargin: DesignSystem.spaceXs
+                anchors.rightMargin: DesignSystem.spaceXs
+                spacing: 3
 
                 ComboBox {
                     id: receiveMode
-                    Layout.preferredWidth: 76
+                    Layout.preferredWidth: 62
                     Layout.preferredHeight: 27
                     model: ["自动", "文本", "HEX"]
                     currentIndex: root.tabPage ? root.tabPage.receiveDisplayMode : 0
@@ -244,6 +249,7 @@ Rectangle {
 
                 // 暂停/继续
                 ToggleBtn {
+                    Layout.preferredWidth: 26
                     text: root.tabPage && root.tabPage.paused ? DesignSystem.iconPlay : DesignSystem.iconPause
                     checked: root.tabPage && root.tabPage.paused
                     onClicked: {
@@ -256,6 +262,7 @@ Rectangle {
 
                 // HEX 发送模式切换
                 ToggleBtn {
+                    Layout.preferredWidth: 32
                     text: "H-S"
                     checked: root.sendHexMode
                     onClicked: root.sendHexMode = !root.sendHexMode
@@ -266,6 +273,7 @@ Rectangle {
 
                 // 清空
                 ToolBtn {
+                    Layout.preferredWidth: 24
                     text: DesignSystem.iconClose; tooltip: "清空日志 (不可撤销)"
                     onClicked: {
                         console.log("[SerialTab] Clear clicked, tabPage=", root.tabPage)
@@ -276,12 +284,26 @@ Rectangle {
 
                 // 导出
                 ToolBtn {
+                    Layout.preferredWidth: 24
                     text: DesignSystem.iconExport; tooltip: "导出日志"
                     onClicked: root.openExport()
                 }
 
                 Item { Layout.fillWidth: true }
 
+                ToggleBtn {
+                    objectName: "serialPaneTimestamps"
+                    Layout.preferredWidth: 30
+                    text: "TS"
+                    tooltip: "显示此会话的时间戳"
+                    checked: !!root.tabPage && root.tabPage.showTimestamp
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.name: tooltip
+                    Accessible.checked: checked
+                    onClicked: {
+                        if (root.tabPage) root.tabPage.setShowTimestamp(!root.tabPage.showTimestamp)
+                    }
+                }
             }
         }
 
@@ -395,7 +417,7 @@ Rectangle {
                     readOnly: true
                     selectByMouse: false
                     activeFocusOnPress: false
-                    wrapMode: TextEdit.WrapAnywhere
+                    wrapMode: TextEdit.Wrap
                     renderType: Text.NativeRendering
                     textFormat: TextEdit.RichText
                     selectionColor: DesignSystem.accent

@@ -9,6 +9,7 @@
         <file alias="main.qml">qml/main.qml</file>
         <file alias="SessionHome.qml">qml/SessionHome.qml</file>
         <file alias="SerialTab.qml">qml/SerialTab.qml</file>
+        <file alias="SerialWorkspace.qml">qml/SerialWorkspace.qml</file>
         <file alias="SendCommandPopup.qml">qml/SendCommandPopup.qml</file>
         <file alias="SendCommandEditor.qml">qml/SendCommandEditor.qml</file>
         <file alias="CommandButton.qml">qml/CommandButton.qml</file>

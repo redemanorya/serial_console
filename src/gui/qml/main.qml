@@ -16,7 +16,6 @@ ApplicationWindow {
     minimumHeight: 540
     title: "串口调试平台"
     visible: true
-    property bool sharedTimestamps: true
     property var sharedHighlightRules: []
     property var serialViews: []
     readonly property bool serialWorkspaceVisible: {
@@ -80,6 +79,7 @@ ApplicationWindow {
     function closeTopPopup() {
         if (connectionWizard.opened) connectionWizard.close()
         else if (settingsDialog.opened) settingsDialog.close()
+        else if (reconfigureDialog.opened) reconfigureDialog.close()
         else if (serialLimitDialog.opened) serialLimitDialog.close()
         else if (sendCommandEditor.visible) sendCommandEditor.close()
         else if (sendCommandPopup.visible) sendCommandPopup.dismiss()
@@ -107,23 +107,29 @@ ApplicationWindow {
 
     function refreshSerialViews() {
         const views = []
+        let serialPosition = 0
         for (let i = 0; i < tabRepeater.count; ++i) {
-            const loader = tabRepeater.itemAt(i)
-            if (loader && loader.serial && loader.item)
-                views.push(loader.item)
+            const delegate = tabRepeater.itemAt(i)
+            if (!delegate || !delegate.serial) continue
+
+            delegate.serialPosition = serialPosition
+            const slot = serialWorkspace.paneAt(serialPosition++)
+            const host = slot || delegate
+            if (delegate.loader.parent !== host)
+                delegate.loader.parent = host
+
+            if (delegate.item)
+                views.push(delegate.item)
         }
         serialViews = views
-        if (!serialWorkspaceVisible || views.length !== appCore.serialTabCount || tabSplit.width <= 0 ||
-                views.length === tabSplit.balancedSerialCount)
-            return
-        tabSplit.balancedSerialCount = views.length
-        const available = tabSplit.width - Math.max(0, views.length - 1) * tabSplit.handleWidth
-        const preferred = Math.floor(available / Math.max(1, views.length))
-        for (let i = 0; i < tabRepeater.count; ++i) {
-            const loader = tabRepeater.itemAt(i)
-            if (loader && loader.serial)
-                loader.SplitView.preferredWidth = preferred
-        }
+        Qt.callLater(revealActiveSerialPane)
+    }
+
+    function revealActiveSerialPane() {
+        if (!serialWorkspaceVisible) return
+        const loader = tabRepeater.itemAt(appCore.currentTabIndex)
+        if (loader && loader.serial)
+            serialWorkspace.reveal(loader.serialPosition)
     }
 
     function openSerialSearch() {
@@ -141,16 +147,7 @@ ApplicationWindow {
     function editSerialConfig(index) {
         const page = appCore.getTabPage(index)
         if (!page) return
-        const params = page.connParams()
-        reconfigureDialog.tabIndex = index
-        reconfigureDialog.wasConnected = page.connected
-        reconfigureDialog.oldParams = params
-        reconfigureDialog.initialPort = params["port"] || ""
-        reconfigureDialog.initialBaud = params["baud"] || 115200
-        reconfigureDialog.initialDataBits = params["data_bits"] || 8
-        reconfigureDialog.initialParity = params["parity"] || 0
-        reconfigureDialog.initialStopBits = params["stop_bits"] || 1
-        if (page.connected) appCore.toggleConnection(index)
+        reconfigureDialog.page = page
         reconfigureDialog.open()
     }
 
@@ -166,6 +163,11 @@ ApplicationWindow {
     onSerialWorkspaceVisibleChanged: {
         if (!serialWorkspaceVisible) searchWindow.hide()
         Qt.callLater(refreshSerialViews)
+    }
+
+    Connections {
+        target: appCore
+        function onCurrentTabIndexChanged() { Qt.callLater(root.revealActiveSerialPane) }
     }
 
     Connections {
@@ -213,7 +215,14 @@ ApplicationWindow {
                 MenuItem { text: "文本"; checkable: true; checked: root.activeSerialPage()?.receiveDisplayMode === 1; onTriggered: root.activeSerialPage()?.setReceiveDisplayMode(1) }
                 MenuItem { text: "HEX"; checkable: true; checked: root.activeSerialPage()?.receiveDisplayMode === 2; onTriggered: root.activeSerialPage()?.setReceiveDisplayMode(2) }
             }
-            MenuItem { text: "时间戳"; checkable: true; checked: root.sharedTimestamps; enabled: root.serialWorkspaceVisible; onTriggered: root.sharedTimestamps = !root.sharedTimestamps }
+            MenuItem {
+                text: "当前会话时间戳"
+                readonly property var page: root.activeSerialPage()
+                checkable: true
+                enabled: !!page
+                checked: !!page && page.showTimestamp
+                onTriggered: if (page) page.setShowTimestamp(checked)
+            }
         }
         Menu { title: "工具"; MenuItem { text: "设置"; onTriggered: settingsDialog.open() } }
         Menu { title: "帮助"; MenuItem { text: "关于串口调试平台"; onTriggered: aboutDialog.open() } }
@@ -786,13 +795,6 @@ ApplicationWindow {
                             text: "标记"
                             onClicked: highlightWindow.showAndActivate()
                         }
-                        ToolButton {
-                            objectName: "workspaceTimestamps"
-                            text: "时间戳"
-                            checkable: true
-                            checked: root.sharedTimestamps
-                            onClicked: root.sharedTimestamps = checked
-                        }
                         Item { Layout.fillWidth: true }
                         Label {
                             text: {
@@ -805,34 +807,18 @@ ApplicationWindow {
                     }
                 }
 
-                SplitView {
-                    id: tabSplit
-                    objectName: "serialWorkspace"
+                Item {
+                    id: tabContent
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    orientation: Qt.Horizontal
-                    readonly property int handleWidth: 8
-                    property int balancedSerialCount: -1
-                    onWidthChanged: if (balancedSerialCount < 0) Qt.callLater(root.refreshSerialViews)
 
-                    handle: Item {
-                        implicitWidth: tabSplit.handleWidth
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 1
-                            height: parent.height
-                            color: parent.SplitHandle.hovered || parent.SplitHandle.pressed
-                                   ? DesignSystem.accent : DesignSystem.border
-                        }
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 3
-                            height: 25
-                            radius: 1.5
-                            color: parent.SplitHandle.hovered || parent.SplitHandle.pressed
-                                   ? DesignSystem.accent : DesignSystem.textSecondary
-                        }
-                        HoverHandler { cursorShape: Qt.SplitHCursor }
+                    SerialWorkspace {
+                        id: serialWorkspace
+                        objectName: "serialWorkspace"
+                        anchors.fill: parent
+                        visible: root.serialWorkspaceVisible
+                        paneCount: appCore.serialTabCount
+                        onSlotsChanged: Qt.callLater(root.refreshSerialViews)
                     }
 
                     Repeater {
@@ -841,45 +827,54 @@ ApplicationWindow {
                         onItemAdded: Qt.callLater(root.refreshSerialViews)
                         onItemRemoved: Qt.callLater(root.refreshSerialViews)
 
-                        Loader {
-                            id: tabLoader
+                        Item {
+                            id: tabDelegate
+                            anchors.fill: parent
                             readonly property bool serial: model.tabType === 0
                             readonly property int tabIndex: index
                             readonly property var page: model.page
                             readonly property bool current: tabIndex === appCore.currentTabIndex
-                            visible: root.serialWorkspaceVisible ? serial : current
-                            SplitView.minimumWidth: serial ? 232 : 0
-                            sourceComponent: serial ? serialContent : terminalContent
+                            readonly property alias loader: tabLoader
+                            readonly property alias item: tabLoader.item
+                            property int serialPosition: -1
 
-                            Component {
-                                id: serialContent
-                                SerialTab {
-                                    id: serialPane
-                                    objectName: "serialPane"
-                                    tabPage: tabLoader.page
-                                    activePane: tabLoader.current
-                                    sharedTimestamps: root.sharedTimestamps
-                                    logFontColor: appCore.logFontColor
-                                    highlightRules: root.sharedHighlightRules
-                                    commandUiVisible: sendCommandPopup.visible || sendCommandEditor.visible
-                                    onActivateRequested: {
-                                        if (!tabLoader.current) appCore.setCurrentTab(tabLoader.tabIndex)
-                                    }
-                                    onCloseRequested: appCore.closeTab(tabLoader.tabIndex)
-                                    onCommandsRequested: (anchor) => sendCommandPopup.toggleFor(serialPane, anchor)
-                                    onSessionMenuRequested: {
-                                        serialPaneMenu.page = tabLoader.page
-                                        serialPaneMenu.popup()
+                            Loader {
+                                id: tabLoader
+                                anchors.fill: parent
+                                visible: tabDelegate.serial ? parent !== tabDelegate && root.serialWorkspaceVisible
+                                                            : tabDelegate.current
+                                sourceComponent: tabDelegate.serial ? serialContent : terminalContent
+
+                                Component {
+                                    id: serialContent
+                                    SerialTab {
+                                        id: serialPane
+                                        objectName: "serialPane"
+                                        tabPage: tabDelegate.page
+                                        activePane: tabDelegate.current
+                                        logFontColor: appCore.logFontColor
+                                        highlightRules: root.sharedHighlightRules
+                                        commandUiVisible: sendCommandPopup.visible || sendCommandEditor.visible
+                                        onActivateRequested: {
+                                            if (!tabDelegate.current) appCore.setCurrentTab(tabDelegate.tabIndex)
+                                        }
+                                        onCloseRequested: appCore.closeTab(tabDelegate.tabIndex)
+                                        onCommandsRequested: (anchor) => sendCommandPopup.toggleFor(serialPane, anchor)
+                                        onReconfigureRequested: root.editSerialConfig(tabDelegate.tabIndex)
+                                        onSessionMenuRequested: {
+                                            serialPaneMenu.page = tabDelegate.page
+                                            serialPaneMenu.popup()
+                                        }
                                     }
                                 }
-                            }
-                            Component {
-                                id: terminalContent
-                                TerminalTab {
-                                    tabPage: tabLoader.page
+                                Component {
+                                    id: terminalContent
+                                    TerminalTab {
+                                        tabPage: tabDelegate.page
+                                    }
                                 }
+                                onLoaded: Qt.callLater(root.refreshSerialViews)
                             }
-                            onLoaded: Qt.callLater(root.refreshSerialViews)
                         }
                     }
                 }

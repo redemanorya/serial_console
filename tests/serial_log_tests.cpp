@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QAbstractItemModel>
 #include <QDir>
+#include <QFile>
 #include <QTemporaryDir>
 #include "config_manager.h"
 #include "log_exporter.h"
@@ -276,6 +277,13 @@ private slots:
         display.fontSize = 16;
         display.logFontColor = "#37b9ad";
         display.bufferSize = 750;
+        display.maxSerialTabs = 8;
+        SavedPort first;
+        first.port = "COM9";
+        first.showTimestamp = false;
+        SavedPort second;
+        second.port = "COM30";
+        manager.config().savedPorts = {first, second};
         display.autoScroll = false;
         display.autoCheckUpdate = false;
         display.exportFormat = "text";
@@ -288,9 +296,40 @@ private slots:
         QCOMPARE(restored.fontSize, 16);
         QCOMPARE(restored.logFontColor, QStringLiteral("#37b9ad"));
         QCOMPARE(restored.bufferSize, 750);
+        QCOMPARE(restored.maxSerialTabs, 8);
+        QCOMPARE(manager.config().savedPorts.size(), 2);
+        QVERIFY(!manager.config().savedPorts[0].showTimestamp);
+        QVERIFY(manager.config().savedPorts[1].showTimestamp);
         QVERIFY(!restored.autoScroll);
         QVERIFY(!restored.autoCheckUpdate);
         QCOMPARE(restored.exportFormat, QStringLiteral("text"));
+        manager.resetToDefault();
+    }
+
+    void serialWorkspaceSettingsAcceptLegacyConfig()
+    {
+        QTemporaryDir directory(QDir::current().filePath("serial-console-workspace-XXXXXX"));
+        QVERIFY2(directory.isValid(), qPrintable(directory.errorString()));
+        QFile file(directory.filePath("legacy.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(R"({"display":{},"saved_ports":[{"port":"COM9"}]})") > 0);
+        file.close();
+
+        auto& manager = ConfigManager::instance();
+        QVERIFY(manager.load(file.fileName()));
+        QCOMPARE(manager.config().display.maxSerialTabs, 4);
+        QCOMPARE(manager.config().savedPorts.size(), 1);
+        QVERIFY(manager.config().savedPorts.front().showTimestamp);
+
+        manager.config().display.maxSerialTabs = 99;
+        QVERIFY(manager.save());
+        QVERIFY(manager.load(file.fileName()));
+        QCOMPARE(manager.config().display.maxSerialTabs, 8);
+
+        manager.config().display.maxSerialTabs = 0;
+        QVERIFY(manager.save());
+        QVERIFY(manager.load(file.fileName()));
+        QCOMPARE(manager.config().display.maxSerialTabs, 1);
         manager.resetToDefault();
     }
 

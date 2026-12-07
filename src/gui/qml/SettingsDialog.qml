@@ -50,6 +50,7 @@ ResizablePopup {
         root.logFontColor = settings.logFontColor || ""
         maxLogLinesField.text = String(settings.maxLogLines ?? appCore.defaultSettings().maxLogLines)
         root.autoScroll = settings.autoScroll
+        serialLimit.currentIndex = settings.maxSerialTabs - 1
         root.autoCheckUpdate = settings.autoCheckUpdate
         root.exportFormat = settings.exportFormat === "text" ? "text" : "json"
         root.saveError = ""
@@ -66,6 +67,7 @@ ResizablePopup {
             fontSize: root.fontSize,
             logFontColor: root.logFontColor,
             maxLogLines: Number(maxLogLinesField.text.replace(/,/g, "")),
+            maxSerialTabs: serialLimit.currentIndex + 1,
             autoScroll: root.autoScroll,
             autoCheckUpdate: root.autoCheckUpdate,
             exportFormat: root.exportFormat
@@ -111,6 +113,35 @@ ResizablePopup {
                 y: DesignSystem.spaceSm
                 width: settingsScroll.width - 2 * x
                 spacing: DesignSystem.spaceMd
+
+                SectionHeader { text: "串口会话" }
+
+                SettingRow {
+                    label: "同时打开上限"
+                    ComboBox {
+                        id: serialLimit
+                        objectName: "settingsSerialTabLimit"
+                        Accessible.name: "同时打开的串口会话上限"
+                        model: Array.from({ length: appCore.serialTabLimit }, (_, index) => String(index + 1))
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 28
+                        palette.text: DesignSystem.textPrimary
+                        palette.buttonText: DesignSystem.textPrimary
+                        palette.base: DesignSystem.bgPrimary
+                        background: Rectangle {
+                            radius: DesignSystem.radiusSm
+                            color: DesignSystem.bgPrimary
+                            border.width: 1
+                            border.color: serialLimit.activeFocus ? DesignSystem.accent : DesignSystem.border
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 1
+                    color: DesignSystem.border
+                }
 
                 // ── 外观 ──
                 SectionHeader { text: "外观" }
