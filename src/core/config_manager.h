@@ -21,6 +21,7 @@ struct SavedPort {
     QSerialPort::StopBits stopbits = QSerialPort::OneStop;
     QSerialPort::FlowControl flowcontrol = QSerialPort::NoFlowControl;
     bool showTimestamp = true;
+    int receiveMode = 0;
     QJsonObject extra;
 
     QString summary() const {
@@ -69,6 +70,8 @@ struct DisplayConfig {
     bool showTimestamp = true;
     bool hexMode = false;
     int fontSize = 12;
+    QString timestampColor;
+    QStringList rates={"115200","921600","460800","230400","57600","38400","19200","9600"};
     QString logFontColor;  // 空字符串表示使用主题默认日志颜色
     int bufferSize = 10000;
     int maxSerialTabs = DefaultMaxSerialTabs;
@@ -123,7 +126,7 @@ public:
     QString configPath() const;
     void resetToDefault();
     // 更新已保存会话的参数 (索引需有效)
-    void updateSavedPort(int index, const SavedPort& sp);
+    bool updateSavedPort(int index, const SavedPort& sp);
 
 private:
     ConfigManager() = default;

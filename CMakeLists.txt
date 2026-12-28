@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(serial_console VERSION 2.0.1 LANGUAGES CXX)
-set(serial_version_default "2.0.1")
+project(serial_console VERSION 2.0.2 LANGUAGES CXX)
+set(serial_version_default "2.0.2")
 set(serial_repository_default "redemanorya/serial_console")
 if("$ENV{GITHUB_ACTIONS}" STREQUAL "true")
     if("$ENV{GITHUB_REF_TYPE}" STREQUAL "tag")

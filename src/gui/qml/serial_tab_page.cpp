@@ -1,3 +1,4 @@
+#include "hci_h4.h"
 #include "serial_tab_page.h"
 #include "log_parser.h"
 #include "log_exporter.h"
@@ -19,6 +20,118 @@ LogListModel::LogListModel(QObject* parent)
     : QAbstractListModel(parent)
     , maxEntries_(10000)
 {
+    traceTimer_.setSingleShot(true);
+    connect(&traceTimer_,&QTimer::timeout,this,&LogListModel::scanTrace);
+}
+
+void LogListModel::restartTrace()
+{
+    traceTimer_.stop();
+    frames_.clear(); expanded_.clear();
+    cursor_=base_=0;
+    pendingFrom_=-1;
+    if(traceEnabled_ && rowCount()) traceTimer_.start(0);
+}
+
+void LogListModel::setTraceEnabled(bool enabled)
+{
+    if(traceEnabled_==enabled) return;
+    traceEnabled_=enabled;
+    restartTrace();
+    emit traceEnabledChanged();
+    if(!enabled && rowCount()) emit dataChanged(index(0),index(rowCount()-1),{TraceRole});
+}
+
+void LogListModel::toggleTraceRow(int row)
+{
+    const auto key=base_+row;
+    if(!frames_.contains(key)) return;
+    if(!expanded_.remove(key)) expanded_.insert(key);
+    emit dataChanged(index(row),index(row),{TraceRole});
+}
+
+QVariantList LogListModel::analyzeSelection(const QString& text, int first, int last) const
+{
+    if (first < 0 || last < first || last >= rowCount()) return BtLog::selection(text);
+    return BtLog::selection(text, [&](int i) -> const LogEntry& { return entries_[first + i]; },
+                            last - first + 1);
+}
+
+void LogListModel::removeOldest(int count)
+{
+    if (count <= 0) return;
+    beginRemoveRows({}, 0, count - 1);
+    if (traceEnabled_) {
+        base_+=count;
+        cursor_=qMax(cursor_,base_);
+        if(pendingFrom_<base_) pendingFrom_=-1;
+        // Drop any annotation whose first line has rolled out of the log.
+        while(!frames_.isEmpty() && frames_.firstKey()-frames_.first().lines+1<base_) {
+            expanded_.remove(frames_.firstKey());
+            frames_.erase(frames_.begin());
+        }
+    }
+    entries_.erase(entries_.begin(), entries_.begin() + count);
+    endRemoveRows();
+    // Surviving rows near the new head may have lost their supporting request.
+    if (!frames_.isEmpty() && frames_.firstKey() < base_ + BtLog::contextRows)
+        emit dataChanged(index(0), index(qMin(rowCount(), BtLog::contextRows) - 1), {TraceRole});
+}
+
+void LogListModel::retryTail(bool replaced)
+{
+    if(!traceEnabled_) return;
+    const auto last=base_+rowCount()-1;
+    if(pendingFrom_>=base_) {
+        cursor_=qMin(cursor_,pendingFrom_);
+        pendingFrom_=-1;
+        auto it=frames_.lowerBound(cursor_);
+        if(it!=frames_.end()) {
+            while(it!=frames_.end()) {
+                expanded_.remove(it.key());
+                it=frames_.erase(it);
+            }
+            emit dataChanged(index(cursor_-base_),index(rowCount()-1),{TraceRole});
+        }
+    }
+    if(cursor_>last) {
+        if(replaced) cursor_=last;
+        // A partial continuation can end in half a hex byte. Revisit the
+        // preceding unfinished frame when the serial reader completes it.
+        const qint64 begin=replaced ? last-1 : last;
+        for(auto it=frames_.lowerBound(begin);it!=frames_.end();) {
+            if((it->incomplete() && !it->mixedLog) || (replaced && it.key()==last)) {
+                cursor_=qMin(cursor_,it.key()-it->lines+1);
+                const int row=int(it.key()-base_);
+                expanded_.remove(it.key());
+                it=frames_.erase(it);
+                emit dataChanged(index(row),index(row),{TraceRole});
+            } else ++it;
+        }
+    }
+    if(!traceTimer_.isActive()) traceTimer_.start(0);
+}
+
+void LogListModel::scanTrace()
+{
+    if(!traceEnabled_) return;
+    const BtLog::Reader row=[this](int i)->const LogEntry&{return entries_[i];};
+    int first=-1,last=-1;
+    QElapsedTimer budget;
+    budget.start();
+    while(cursor_<base_+rowCount() && budget.elapsed()<5) {
+        bool pending=false;
+        auto f=BtLog::read(row,int(cursor_-base_),rowCount(),false,&pending);
+        if(pending && pendingFrom_<0) pendingFrom_=cursor_;
+        cursor_+=f.lines;
+        if(f.bytes.isEmpty()) continue;
+        frames_.insert(cursor_-1,f);
+        last=int(cursor_-1-base_);
+        if(first<0) first=last;
+    }
+    if(first>=0) emit dataChanged(index(first),index(last),{TraceRole});
+    if(cursor_<base_+rowCount()) traceTimer_.start(1);
+    else if(first>=0) emit traceCaughtUp();
 }
 
 int LogListModel::rowCount(const QModelIndex& parent) const
@@ -34,6 +147,15 @@ QVariant LogListModel::data(const QModelIndex& index, int role) const
 
     const auto& e = entries_[index.row()];
     switch (role) {
+    case TraceRole: {
+        const auto key=base_+index.row();
+        auto it=frames_.constFind(key);
+        if(it==frames_.cend()) return QVariantMap{};
+        const BtLog::Reader row = [this](int i) -> const LogEntry& { return entries_[i]; };
+        auto result=it->describe(row, index.row() - it->lines + 1, rowCount());
+        result["expanded"]=expanded_.contains(key);
+        return result;
+    }
     case DisplayRole:      return displayText(e);
     case HtmlDisplayRole:  return displayHtml(e);
     case PlainDisplayRole: return displayText(e);
@@ -54,27 +176,45 @@ QHash<int, QByteArray> LogListModel::roleNames() const
         {ColorRole,     "color"},
         {RawHexRole,    "rawHex"},
         {HtmlDisplayRole, "htmlDisplay"},
-        {PlainDisplayRole, "plainDisplay"}
+        {PlainDisplayRole, "plainDisplay"},
+        {TraceRole, "btFrame"}
     };
+}
+
+void LogListModel::refreshMixedRows(int changedRow)
+{
+    // A late or provisional HEX tail can add or withdraw a candidate.
+    if (!traceEnabled_) return;
+    for (int i = qMax(0, changedRow - BtLog::contextRows); i < changedRow; ++i) {
+        const auto frame = frames_.constFind(base_ + i);
+        if (frame != frames_.cend() && frame->mixedLog)
+            emit dataChanged(index(i), index(i), {TraceRole});
+    }
 }
 
 void LogListModel::appendBatch(const QVector<LogEntry>& entries)
 {
     if (entries.isEmpty()) return;
 
+    retryTail(false);
     const int incoming = qMin(maxEntries_, static_cast<int>(entries.size()));
-    const int overflow = qMax(0, rowCount() + incoming - maxEntries_);
-    if (overflow > 0) {
-        beginRemoveRows({}, 0, overflow - 1);
-        for (int i = 0; i < overflow; ++i)
-            entries_.pop_front();
-        endRemoveRows();
-    }
+    removeOldest(rowCount() + incoming - maxEntries_);
 
     const int oldCount = rowCount();
     beginInsertRows({}, oldCount, oldCount + incoming - 1);
     entries_.insert(entries_.end(), entries.cend() - incoming, entries.cend());
     endInsertRows();
+    refreshMixedRows(oldCount);
+}
+
+void LogListModel::replaceLast(const LogEntry& entry)
+{
+    if (entries_.empty()) return;
+    entries_.back() = entry;
+    retryTail(true);
+    refreshMixedRows(rowCount() - 1);
+    const auto last = index(rowCount() - 1);
+    emit dataChanged(last, last);
 }
 
 void LogListModel::rebuild(const QVector<LogEntry>& entries)
@@ -82,6 +222,7 @@ void LogListModel::rebuild(const QVector<LogEntry>& entries)
     beginResetModel();
     const int count = qMin(maxEntries_, static_cast<int>(entries.size()));
     entries_.assign(entries.cend() - count, entries.cend());
+    restartTrace();
     endResetModel();
 }
 
@@ -89,6 +230,7 @@ void LogListModel::clear()
 {
     beginResetModel();
     entries_.clear();
+    restartTrace();
     endResetModel();
 }
 
@@ -99,8 +241,29 @@ QString LogListModel::getText(int row) const
     return displayText(entries_[row]);
 }
 
+void LogListModel::setTimeColor(QString s)
+{
+    const QColor c(s);
+    s=c.isValid()?c.name():QString();
+    if (timeColor_==s) return;
+    timeColor_=s;
+    emit timeColorChanged();
+    if (rowCount()) emit dataChanged(index(0),index(rowCount()-1),{HtmlDisplayRole});
+}
+
+QVariantMap LogListModel::hciDetail(int row) const
+{
+    if (row<0 || row>=rowCount()) return {};
+    return Hci::decode(entries_[row].rawBytes);
+}
+
 QString LogListModel::displayText(const LogEntry& entry) const
 {
+    if (displayMode_==LogDisplayMode::Hci && !entry.rawBytes.isEmpty()) {
+        const QString prefix=showTimestamp_ ? "["+entry.timestamp+"] " : "";
+        return prefix+entry.level+"  "+Hci::decode(entry.rawBytes,false)["title"].toString()
+            +" · "+QString::number(entry.rawBytes.size())+" B";
+    }
     if (LogParser::displaysAsHex(entry.rawBytes, displayMode_)) {
         QString result;
         if (showTimestamp_ && !entry.timestamp.isEmpty())
@@ -149,6 +312,7 @@ QString LogListModel::themedLevelColor(const LogEntry& entry) const
 
 QString LogListModel::timestampColor() const
 {
+    if (!timeColor_.isEmpty()) return timeColor_;
     return darkTheme_ ? QStringLiteral("#99ADC3") : QStringLiteral("#4B5563");
 }
 
@@ -240,7 +404,7 @@ QString LogListModel::displayHtml(const LogEntry& entry) const
     const QString baseColor = themedLevelColor(entry);
     const int prefixLength = timestampPrefixLength(entry);
 
-    if (!highlightRules_.isEmpty() || LogParser::displaysAsHex(entry.rawBytes, displayMode_))
+    if (displayMode_==LogDisplayMode::Hci || !highlightRules_.isEmpty() || LogParser::displaysAsHex(entry.rawBytes, displayMode_))
         return applyHighlights(plain, baseColor, prefixLength);
 
     if (entry.rawBytes.contains('\033')) {
@@ -334,12 +498,7 @@ void LogListModel::setHighlightRules(const QVariantList& rules)
 void LogListModel::setMaxEntries(int n)
 {
     maxEntries_ = qMax(100, n);
-    const int overflow = rowCount() - maxEntries_;
-    if (overflow > 0) {
-        beginRemoveRows({}, 0, overflow - 1);
-        entries_.erase(entries_.begin(), entries_.begin() + overflow);
-        endRemoveRows();
-    }
+    removeOldest(rowCount() - maxEntries_);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -356,13 +515,17 @@ SerialTabPage::SerialTabPage(QObject* parent)
     , txBytes_(0)
 {
     spdlog::debug("SerialTabPage::ctor: this={}", (void*)this);
+    packetTimeout_.setSingleShot(true);
+    packetTimeout_.setTimerType(Qt::PreciseTimer);
+    timed_.setTimerType(Qt::PreciseTimer);
+    connect(&packetTimeout_, &QTimer::timeout, this, &SerialTabPage::flushPacket);
+    connect(&timed_, &QTimer::timeout, this, &SerialTabPage::tick);
     flushTimer_ = new QTimer(this);
     flushTimer_->setInterval(24);
     flushTimer_->setSingleShot(true);
     connect(flushTimer_, &QTimer::timeout, this, &SerialTabPage::onFlushTimer);
 
     remainderTimer_ = new QTimer(this);
-    remainderTimer_->setInterval(50);
     remainderTimer_->setSingleShot(true);
     connect(remainderTimer_, &QTimer::timeout,
             this, &SerialTabPage::onRemainderTimeout);
@@ -383,7 +546,8 @@ SerialTabPage::SerialTabPage(QObject* parent)
 
 SerialTabPage::~SerialTabPage()
 {
-    // 析构时直接关闭引擎，不发信号（避免析构期间信号触发未定义行为）
+    timed_.stop();
+    disconnect(&engine_,nullptr,this,nullptr);
     engine_.close();
 }
 
@@ -406,6 +570,7 @@ void SerialTabPage::connectTo(const QJsonObject& params)
     cfg.databits   = static_cast<QSerialPort::DataBits>(params["data_bits"].toInt(8));
     cfg.parity     = static_cast<QSerialPort::Parity>(params["parity"].toInt(0));
     cfg.stopbits   = static_cast<QSerialPort::StopBits>(params["stop_bits"].toInt(1));
+    cfg.flowcontrol = static_cast<QSerialPort::FlowControl>(params["flow_control"].toInt());
 
     connectionTimer_.start();
     engine_.open(cfg);
@@ -452,9 +617,12 @@ QString SerialTabPage::uptimeText() const
 
 void SerialTabPage::closeConnection()
 {
+    stopTimed();
     flushRawBurst();
+    flushPacket();
     flushRemainder();
     flushPending();
+    ++logSequence_;
     engine_.close();
     uptimeTimer_.invalidate();
     connected_ = false;
@@ -464,11 +632,15 @@ void SerialTabPage::closeConnection()
 
 void SerialTabPage::clearContent()
 {
+    packetTimeout_.stop();
+    packet_.clear();
+    emit waitingChanged();
     QMutexLocker lock(&pendingMutex_);
     pendingEntries_.clear();
     logBuffer_.clear();
     logModel_.clear();
     remainder_.clear();
+    publishedBytes_ = 0;
     remainderTimer_->stop();
     remainderTimestamp_.clear();
     rawBurst_.clear();
@@ -502,6 +674,7 @@ void SerialTabPage::reconnect()
     cfg.databits   = static_cast<QSerialPort::DataBits>(lastConnParams_["data_bits"].toInt(8));
     cfg.parity     = static_cast<QSerialPort::Parity>(lastConnParams_["parity"].toInt(0));
     cfg.stopbits   = static_cast<QSerialPort::StopBits>(lastConnParams_["stop_bits"].toInt(1));
+    cfg.flowcontrol = static_cast<QSerialPort::FlowControl>(lastConnParams_["flow_control"].toInt());
 
     connectionTimer_.restart();
     engine_.open(cfg);
@@ -541,7 +714,7 @@ qint64 SerialTabPage::sendRaw(const QByteArray& data)
 {
     if (!connected_) return 0;
 
-    const qint64 sent = engine_.sendRaw(data);
+    const qint64 sent = writeBytes(data);
     if (sent > 0) {
         txBytes_ += sent;
         emit txBytesChanged(txBytes_);
@@ -552,6 +725,7 @@ qint64 SerialTabPage::sendRaw(const QByteArray& data)
 
 void SerialTabPage::setFilter(const QString& keyword)
 {
+    flushPending();
     filter_ = keyword;
     emit filterChanged();
 
@@ -566,11 +740,12 @@ void SerialTabPage::setFilter(const QString& keyword)
 void SerialTabPage::setReceiveDisplayMode(int mode)
 {
     if (mode < static_cast<int>(LogDisplayMode::Auto) ||
-        mode > static_cast<int>(LogDisplayMode::Hex))
+        mode > static_cast<int>(LogDisplayMode::Hci))
         return;
     const auto next = static_cast<LogDisplayMode>(mode);
     if (displayMode_ == next) return;
     flushRawBurst();
+    flushPacket();
     flushRemainder();
     displayMode_ = next;
     logModel_.setDisplayMode(next);
@@ -647,6 +822,7 @@ bool SerialTabPage::exportLogsText(const QString& path)
 
 void SerialTabPage::setPortName(const QString& name)
 {
+    if (portName_ != name) ++logSequence_;
     portName_ = name;
     emit portNameChanged();
     emit tabTitleChanged();
@@ -654,6 +830,8 @@ void SerialTabPage::setPortName(const QString& name)
 
 void SerialTabPage::insertSeparator(const QString& text)
 {
+    flushRawBurst();
+    flushRemainder();
     LogEntry entry;
     entry.timestamp = QDateTime::currentDateTime().toString("hh:mm:ss.zzz");
     entry.level = "SYS";
@@ -668,14 +846,20 @@ void SerialTabPage::insertSeparator(const QString& text)
 
 void SerialTabPage::onDataReceived(const QByteArray& data, const QString& port)
 {
-    Q_UNUSED(port);
-    if (data.isEmpty()) return;
+    if ((!portName_.isEmpty() && port!=portName_) || data.isEmpty()) return;
 
     rxBytes_ += data.size();
     emit rxBytesChanged(rxBytes_);
 
     constexpr qsizetype maxBurstBytes = 4096;
     const QString received = QDateTime::currentDateTime().toString("hh:mm:ss.zzz");
+    // Deliver RX to IPC before any display buffering, packet deadlines or pause.
+    for (qsizetype i=0;i<data.size();i+=maxBurstBytes)
+        emit rawDataReceived(data.mid(i,maxBurstBytes), portName_, received);
+    if (displayMode_ == LogDisplayMode::Hci || splitMode_) {
+        acceptPacketBytes(data, received);
+        return;
+    }
     qsizetype offset = 0;
     while (offset < data.size()) {
         if (rawBurst_.isEmpty())
@@ -689,6 +873,111 @@ void SerialTabPage::onDataReceived(const QByteArray& data, const QString& port)
     // 持续接收时也要按时刷新，不能每次收到数据都重新计时。
     if (!rawBurst_.isEmpty() && !rawBurstTimer_->isActive())
         rawBurstTimer_->start();
+}
+
+static QByteArray strictHex(QString s)
+{
+    s.remove(QRegularExpression("\\s+"));
+    if (s.isEmpty() || s.size()%2 || s.contains(QRegularExpression("[^0-9a-fA-F]"))) return {};
+    return QByteArray::fromHex(s.toLatin1());
+}
+
+int SerialTabPage::payloadSize(QString text,bool hex,QString ending) const
+{
+    return hex ? strictHex(text).size() : SerialEngine::textPayload(text,ending).size();
+}
+
+bool SerialTabPage::setSplit(int mode, const QString& arg)
+{
+    const auto delimiter = mode==3 ? strictHex(arg) : QByteArray();
+    if (mode<0 || mode>3 || (mode==3 && (delimiter.isEmpty() || delimiter.size()>64))
+        || ((mode==1 || mode==2) && (arg.toInt()<1 || arg.toInt()>65536))) return false;
+    flushRawBurst();
+    flushPacket();
+    flushRemainder();
+    splitMode_=mode;
+    splitArg_=arg;
+    delimiter_=delimiter;
+    emit splitChanged();
+    return true;
+}
+
+void SerialTabPage::flushPacket()
+{
+    packetTimeout_.stop();
+    if (!packet_.isEmpty()) appendRxEntry(packet_,packetTimestamp_);
+    packet_.clear();
+    emit waitingChanged();
+}
+
+void SerialTabPage::acceptPacketBytes(const QByteArray& data,const QString& timestamp)
+{
+    const bool hci=displayMode_==LogDisplayMode::Hci;
+    if (packet_.isEmpty()) packetTimestamp_=timestamp;
+    const int previous=packet_.size();
+    packet_.append(data);
+    qsizetype start=0;
+    while (start<packet_.size()) {
+        const auto tail=QByteArrayView(packet_).sliced(start);
+        qsizetype n=0;
+        if (hci) {
+            n=Hci::length(tail);
+            if (n<0) {
+                n=1;
+                while (n<tail.size() && Hci::length(tail.sliced(n))<0) ++n;
+            }
+        } else if (splitMode_==2) n=splitArg_.toInt();
+        else if (splitMode_==3) {
+            const auto at=tail.indexOf(delimiter_,start?0:qMax<qsizetype>(0,previous-delimiter_.size()+1));
+            if (at>=0) n=at+delimiter_.size();
+        }
+        if (!hci && (!n || n>65536) && tail.size()>=65536) n=65536;
+        if (n<=0 || n>tail.size()) break;
+        appendRxEntry(packet_.mid(start,n),packetTimestamp_);
+        packetTimestamp_=timestamp;
+        start+=n;
+    }
+    packet_.remove(0,start);
+    if (previous || !packet_.isEmpty()) emit waitingChanged();
+    packetTimeout_.stop();
+    if (!packet_.isEmpty() && (hci || splitMode_==1))
+        packetTimeout_.start(hci?2000:splitArg_.toInt());
+}
+
+bool SerialTabPage::startTimed(QString text,bool hex,QString ending,int period,int count)
+{
+    if (sending() || !connected_ || period<20 || period>3600000 ||
+        count<0 || count>99999 || text.isEmpty()) return false;
+    ending=hex?"NONE":SerialEngine::normalizeAppend(ending);
+    snapshot_=hex?strictHex(text):SerialEngine::textPayload(text,ending);
+    if (snapshot_.isEmpty() || snapshot_.size()>65536) return false;
+    sentCount_=0;
+    sendError_.clear();
+    repeat_=count;
+    timed_.start(period);
+    tick();
+    if (!sentCount_) return false;
+    emit commandSent({{"format",hex?"hex":"text"},{"payload",text},{"ending",ending},
+                      {"source","GUI"},{"name","定时发送"}});
+    return true;
+}
+
+void SerialTabPage::tick()
+{
+    if (sendRaw(snapshot_)!=snapshot_.size()) {
+        sendError_="写入失败，已停止";
+        stopTimed();
+        return;
+    }
+    if (++sentCount_==repeat_) stopTimed();
+    else emit timingChanged();
+}
+
+void SerialTabPage::stopTimed()
+{
+    timed_.stop();
+    snapshot_.clear();
+    emit timingChanged();
 }
 
 void SerialTabPage::processData(const QByteArray& data, const QString& timestamp)
@@ -709,7 +998,7 @@ void SerialTabPage::processData(const QByteArray& data, const QString& timestamp
             ++end;
             ++i;
         }
-        appendRxEntry(combined.mid(start, end - start), start == 0 ? previousTimestamp : timestamp);
+        publishLine(combined.mid(start, end - start), start == 0 ? previousTimestamp : timestamp);
         start = end;
     }
     remainder_ = combined.mid(start);
@@ -717,9 +1006,9 @@ void SerialTabPage::processData(const QByteArray& data, const QString& timestamp
     if (remainder_.size() >= 65536) {
         const QByteArray bounded = remainder_;
         remainder_.clear();
-        appendRxEntry(bounded, remainderTimestamp_);
+        publishLine(bounded, remainderTimestamp_);
     } else if (!remainder_.isEmpty()) {
-        remainderTimer_->start();
+        remainderTimer_->start(50);
     }
 }
 
@@ -733,6 +1022,9 @@ void SerialTabPage::onEngineStatusChanged(const QString& port, bool connected,
         uptimeTimer_.start();
     else if (!connected)
         uptimeTimer_.invalidate();
+    if (!connected) { stopTimed(); flushRawBurst(); flushPacket(); flushRemainder(); }
+    // Keep history visible across reconnects, but never join the two sessions.
+    if (!connected || !connected_) ++logSequence_;
     connected_ = connected;
     emit connectedChanged();
     emit statusChanged(connected);
@@ -759,7 +1051,15 @@ void SerialTabPage::onFlushTimer()
 
 void SerialTabPage::onRemainderTimeout()
 {
-    flushRemainder();
+    // Display partial text after 50 ms, then update the same row on continuation.
+    // Limit the join window so separate, unterminated messages stay independent.
+    if (remainder_.isEmpty() || publishedBytes_ == remainder_.size()) {
+        flushRemainder();
+        return;
+    }
+    publishLine(remainder_, remainderTimestamp_);
+    publishedBytes_ = remainder_.size();
+    remainderTimer_->start(450);
 }
 
 void SerialTabPage::onRawBurstTimeout()
@@ -767,8 +1067,9 @@ void SerialTabPage::onRawBurstTimeout()
     flushRawBurst();
 }
 
-void SerialTabPage::appendEntry(const LogEntry& entry)
+void SerialTabPage::appendEntry(LogEntry entry)
 {
+    entry.sequence = ++logSequence_;
     logBuffer_.append(entry);
     emit logEntryCreated(entry);
 
@@ -789,7 +1090,7 @@ void SerialTabPage::appendRxEntry(const QByteArray& rawData,
     if (rawData.isEmpty()) return;
     LogEntry entry = LogParser::parseLine(rawData, portName_);
     if (!timestamp.isEmpty()) entry.timestamp = timestamp;
-    if (entry.level.isEmpty())
+    if (entry.level.isEmpty() || displayMode_==LogDisplayMode::Hci)
         entry.level = QStringLiteral("RX");
     appendEntry(entry);
 }
@@ -799,7 +1100,47 @@ void SerialTabPage::appendTxEntry(const QByteArray& rawData)
     if (rawData.isEmpty()) return;
     LogEntry entry = LogParser::parseLine(rawData, portName_);
     entry.level = QStringLiteral("TX");
+    if (displayMode_ == LogDisplayMode::Auto || displayMode_ == LogDisplayMode::Text) {
+        flushRawBurst();
+        flushRemainder();
+    }
     appendEntry(entry);
+}
+
+// Only the tail can be provisional. TX, SYS, disconnect and display-mode
+// changes finalize it before another entry can take its place.
+void SerialTabPage::publishLine(const QByteArray& data, const QString& stamp)
+{
+    if (!publishedBytes_) {
+        appendRxEntry(data, stamp);
+        return;
+    }
+
+    const qsizetype prefix = publishedBytes_;
+    publishedBytes_ = 0;
+    if (prefix == data.size()) return;
+
+    auto line = LogParser::parseLine(data, portName_);
+    line.sequence = logSequence_;
+    line.timestamp = stamp;
+    if (line.level.isEmpty()) line.level = QStringLiteral("RX");
+    logBuffer_.replaceLast(line);
+    if (!paused_) {
+        if (!filter_.isEmpty()) {
+            flushPending();
+            rebuildModel();
+        } else if (!pendingEntries_.empty()) {
+            pendingEntries_.back() = line;
+        } else {
+            logModel_.replaceLast(line);
+        }
+    }
+    // Legacy streaming subscribers already received the prefix. Raw IPC is
+    // emitted once at receipt and is independent of the display path.
+    auto delta = LogParser::parseLine(data.mid(prefix), portName_);
+    if (delta.level.isEmpty()) delta.level = QStringLiteral("RX");
+    delta.timestamp = stamp;
+    emit logEntryCreated(delta);
 }
 
 void SerialTabPage::flushRemainder()
@@ -808,7 +1149,7 @@ void SerialTabPage::flushRemainder()
     if (remainder_.isEmpty()) return;
     const QByteArray data = remainder_;
     remainder_.clear();
-    appendRxEntry(data, remainderTimestamp_);
+    publishLine(data, remainderTimestamp_);
     remainderTimestamp_.clear();
 }
 
@@ -823,8 +1164,8 @@ void SerialTabPage::flushRawBurst()
     rawBurst_.clear();
     rawBurstTimestamp_.clear();
 
-    emit rawDataReceived(data, portName_, timestamp);
-    if (LogParser::displaysAsHex(data, displayMode_)) {
+    if (LogParser::displaysAsHex(data, displayMode_) &&
+        !(displayMode_ == LogDisplayMode::Auto && LogParser::isTextContinuation(remainder_, data))) {
         flushRemainder();
         appendRxEntry(data, timestamp);
     } else {
@@ -868,6 +1209,27 @@ void SerialTabPage::rebuildModel()
     }
 }
 
+QJsonObject SerialTabPage::recentHci(int count) const
+{
+    // A CLI read is independent of the display filter, pause, and overlay.
+    const auto entries=logBuffer_.getRecent(qBound(1,count,500));
+    const BtLog::Reader row=[&](int i)->const LogEntry&{return entries[i];};
+    QJsonArray frames;
+    for(int i=0;i<entries.size();) {
+        auto f=BtLog::read(row,i,entries.size());
+        if(!f.bytes.isEmpty()) {
+            auto obj=QJsonObject::fromVariantMap(f.describe(row, i, entries.size()));
+            obj["timestamp"]=entries[i].timestamp;
+            obj["row"]=i;
+            obj["serial_level"]=entries[i].level;
+            frames.append(obj);
+        }
+        i+=f.lines;
+    }
+    return {{"port",portName_},{"scanned_count",entries.size()},
+            {"frame_count",frames.size()},{"frames",frames}};
+}
+
 QJsonArray SerialTabPage::getRecentLogs(int count) const
 {
     QJsonArray arr;
@@ -879,6 +1241,8 @@ QJsonArray SerialTabPage::getRecentLogs(int count) const
         obj["text"] = e.text;
         obj["raw_hex"] = QString::fromLatin1(e.rawBytes.toHex(' ').toUpper());
         obj["port"] = e.portName;
+        if (displayMode_==LogDisplayMode::Hci && !e.rawBytes.isEmpty())
+            obj["hci"]=QJsonObject::fromVariantMap(Hci::decode(e.rawBytes,false));
         arr.append(obj);
     }
     return arr;

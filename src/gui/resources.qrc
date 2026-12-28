@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
+        <file alias="update-public.xml">../../deploy/update-public.xml</file>
         <file alias="icons/logo.png">../../resources/icons/logo.png</file>
         <file alias="icons/logo-ui.png">../../resources/icons/logo-ui.png</file>
         <file alias="icons/app.ico">../../resources/icons/app-taskbar.ico</file>
@@ -8,6 +9,12 @@
     <qresource prefix="/qml">
         <file alias="main.qml">qml/main.qml</file>
         <file alias="SessionHome.qml">qml/SessionHome.qml</file>
+        <file alias="LineEndings.js">qml/LineEndings.js</file>
+        <file alias="SerialCheckBox.qml">qml/SerialCheckBox.qml</file>
+        <file alias="SerialTools.qml">qml/SerialTools.qml</file>
+        <file alias="BaudPicker.qml">qml/BaudPicker.qml</file>
+        <file alias="BluetoothAnnotation.qml">qml/BluetoothAnnotation.qml</file>
+        <file alias="HciInspector.qml">qml/HciInspector.qml</file>
         <file alias="SerialTab.qml">qml/SerialTab.qml</file>
         <file alias="SerialWorkspace.qml">qml/SerialWorkspace.qml</file>
         <file alias="SendCommandPopup.qml">qml/SendCommandPopup.qml</file>
@@ -16,8 +23,11 @@
         <file alias="TerminalTab.qml">qml/TerminalTab.qml</file>
         <file alias="ConnectionWizard.qml">qml/ConnectionWizard.qml</file>
         <file alias="ResizablePopup.qml">qml/ResizablePopup.qml</file>
+        <file alias="SettingsColorPicker.qml">qml/SettingsColorPicker.qml</file>
         <file alias="SettingsDialog.qml">qml/SettingsDialog.qml</file>
+        <file alias="ReleaseNotes.js">qml/ReleaseNotes.js</file>
         <file alias="AboutDialog.qml">qml/AboutDialog.qml</file>
+        <file alias="IntegrityPanel.qml">qml/IntegrityPanel.qml</file>
         <file alias="SearchWindow.qml">qml/SearchWindow.qml</file>
         <file alias="HighlightWindow.qml">qml/HighlightWindow.qml</file>
         <file alias="ReconfigureDialog.qml">qml/ReconfigureDialog.qml</file>

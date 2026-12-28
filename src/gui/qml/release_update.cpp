@@ -1,6 +1,7 @@
 #include "release_update.h"
 #include <QRegularExpression>
 #include <QVersionNumber>
+#include <QDateTime>
 
 namespace {
 struct ReleaseVersion {
@@ -29,6 +30,52 @@ bool isNewer(const ReleaseVersion& candidate, const ReleaseVersion& current)
     if (compare != 0) return compare > 0;
     return current.rc >= 0 && (candidate.rc < 0 || candidate.rc > current.rc);
 }
+}
+
+bool ReleaseUpdate::trustedDownload(const QUrl& url)
+{
+    static const QStringList hosts{"github.com", "release-assets.githubusercontent.com",
+                                   "objects.githubusercontent.com"};
+    return url.isValid() && url.scheme() == "https" && hosts.contains(url.host()) &&
+           url.port(443) == 443 && url.userInfo().isEmpty();
+}
+
+QJsonObject ReleaseUpdate::fromManifest(const QJsonObject& manifest, const QString& installedVersion,
+                                       const QString& repository, const QString& assetSuffix)
+{
+    const QString tag = manifest["version"].toString();
+    const auto candidate = parseVersion(tag);
+    const auto installed = parseVersion(installedVersion);
+    const auto invalid = [](const QString& reason) {
+        return QJsonObject{{"error", true}, {"errorMsg", reason}};
+    };
+    if (manifest["schema"].toInt() != 1 || !tag.startsWith('v') || candidate.number.isNull() ||
+        candidate.rc >= 0 || installed.number.isNull() || !manifest["notes"].isString() ||
+        !QDateTime::fromString(manifest["generatedAt"].toString(), Qt::ISODate).isValid())
+        return invalid("版本清单格式不正确");
+
+    const auto packages = manifest["packages"].toObject();
+    const auto key = assetSuffix == "-Windows-x64.zip" ? "portable" : "installer";
+    const auto package = packages[key].toObject();
+    const QString name = package["name"].toString();
+    const QString digest = package["sha256"].toString();
+    const auto size = package["size"].toInteger();
+    static const QRegularExpression sha256("^[a-f0-9]{64}$");
+    if (name != "SerialDebugPlatform-" + tag + assetSuffix || size <= 0 ||
+        size > 512 * 1024 * 1024 || !sha256.match(digest).hasMatch())
+        return invalid("版本清单缺少匹配的更新包或校验信息");
+
+    const bool newer = isNewer(candidate, installed);
+    QJsonObject result{{"hasUpdate", newer}};
+    if (newer) {
+        result["latestVersion"] = tag;
+        result["packageName"] = name;
+        result["sha256"] = digest;
+        result["size"] = size;
+        result["releaseNotes"] = manifest["notes"].toString().left(12000);
+        result["htmlUrl"] = "https://github.com/" + repository + "/releases/tag/" + tag;
+    }
+    return result;
 }
 
 QJsonObject ReleaseUpdate::newestCompatible(const QJsonArray& releases,

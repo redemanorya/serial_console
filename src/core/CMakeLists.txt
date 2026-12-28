@@ -2,6 +2,7 @@ set(CORE_SOURCES
     serial_engine.cpp
     log_buffer.cpp
     log_parser.cpp
+    bt_log.cpp
     config_manager.cpp
     log_exporter.cpp
     ipc_protocol.cpp
@@ -16,6 +17,8 @@ set(CORE_HEADERS
     serial_engine.h
     log_buffer.h
     log_parser.h
+    bt_log.h
+    hci_h4.h
     config_manager.h
     log_exporter.h
     ipc_protocol.h

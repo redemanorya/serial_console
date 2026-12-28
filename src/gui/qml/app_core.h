@@ -12,13 +12,13 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
+#include "update_checker.h"
 #include <spdlog/spdlog.h>
 #include "tab_page.h"       // Qt6 QObject-based
 #include "ipc_server.h"
 #include "config_manager.h"
 #include "serial_tab_page.h"
+#include "online_update.h"
 #include "terminal_tab_page.h"
 
 // ── Tab 列表模型 ──────────────────────────────────────────
@@ -185,7 +185,10 @@ class AppCore : public QObject {
     Q_PROPERTY(int serialTabCount READ serialTabCount NOTIFY serialTabCountChanged)
     Q_PROPERTY(int maxSerialTabs READ maxSerialTabs NOTIFY maxSerialTabsChanged)
     Q_PROPERTY(int serialTabLimit READ serialTabLimit CONSTANT)
+    Q_PROPERTY(QStringList rates READ rates NOTIFY ratesChanged)
+    Q_PROPERTY(QString timestampColor READ timestampColor NOTIFY logFontColorChanged)
     Q_PROPERTY(QString logFontColor READ logFontColor NOTIFY logFontColorChanged)
+    Q_PROPERTY(OnlineUpdate* updater READ updater CONSTANT)
     Q_PROPERTY(bool updateCheckInProgress READ updateCheckInProgress NOTIFY updateCheckInProgressChanged)
     Q_PROPERTY(QObject* tabModel READ tabModel CONSTANT)
     Q_PROPERTY(QObject* savedPorts READ savedPorts CONSTANT)
@@ -207,8 +210,14 @@ public:
     int serialTabCount() const;
     int maxSerialTabs() const;
     int serialTabLimit() const { return DisplayConfig::MaxSerialTabs; }
+    QStringList rates() const;
+    Q_INVOKABLE bool saveRates(QStringList values);
+    QString timestampColor() const;
     QString logFontColor() const;
-    bool updateCheckInProgress() const { return updateCheckInProgress_; }
+    OnlineUpdate* updater() { return &updater_; }
+    Q_INVOKABLE void cancelCheck();
+    Q_INVOKABLE QString restartWarning() const;
+    bool updateCheckInProgress() const { return checker_.running(); }
     QObject* tabModel() { return &tabModel_; }
     QObject* savedPorts() { return &savedPortModel_; }
     QStringList availableSerialPorts() const { return availablePorts_; }
@@ -244,7 +253,7 @@ public:
     Q_INVOKABLE void toggleConnection(int index);
     Q_INVOKABLE void deleteSavedPortForTab(int index);
     Q_INVOKABLE int findSavedPortForTab(int index) const;
-    Q_INVOKABLE bool reconfigureTab(int index, const QJsonObject& newParams);
+    Q_INVOKABLE QString reconfigureTab(int index, const QJsonObject& newParams);
 
     // 会话列表右键菜单操作
     Q_INVOKABLE int findTabForSavedPort(int savedIndex) const;
@@ -276,6 +285,7 @@ signals:
     void serialTabCountChanged();
     void maxSerialTabsChanged();
     void serialTabLimitReached();
+    void ratesChanged();
     void logFontColorChanged();
     void availableSerialPortsChanged();
     void quickCommandsChanged();
@@ -328,9 +338,10 @@ private:
     QSet<QString> usedPorts_;   // 当前已打开的串口号
 
     // 更新检查
-    QNetworkAccessManager* networkManager_;
-    bool updateCheckInProgress_ = false;
-    bool userRequestedUpdateCheck_ = false;
+    OnlineUpdate updater_;
+    QNetworkAccessManager updateNetwork_;
+    QSettings updateSettings_;
+    UpdateChecker checker_;
 
     // 每个 Tab 的连接参数和连接时间（用于状态栏显示）
     QHash<TabPage*, QJsonObject> tabConnParams_;

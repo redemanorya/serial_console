@@ -298,7 +298,7 @@ Popup {
                 anchors.rightMargin: DesignSystem.spaceSm
                 spacing: DesignSystem.spaceXs
 
-                ExportCheckBox {
+                SerialCheckBox {
                     id: selectAllCheck
                     objectName: "selectAllQuickCommands"
                     text: "全选"
@@ -355,7 +355,7 @@ Popup {
                     Layout.fillWidth: true
                     spacing: DesignSystem.spaceXs
 
-                    ExportCheckBox {
+                    SerialCheckBox {
                         objectName: "quickCommandExportCheckBox"
                         visible: root.selectingExport
                         checked: row.selectedForExport
@@ -521,39 +521,6 @@ Popup {
                     exportDialog.open()
                 }
             }
-        }
-    }
-
-    component ExportCheckBox: CheckBox {
-        id: check
-        leftPadding: DesignSystem.spaceXs
-        rightPadding: DesignSystem.spaceXs
-        topPadding: DesignSystem.spaceXs
-        bottomPadding: DesignSystem.spaceXs
-        spacing: DesignSystem.spaceSm
-        font.pixelSize: DesignSystem.fontSizeMd
-
-        indicator: Rectangle {
-            width: 16
-            height: 16
-            x: check.leftPadding
-            y: Math.round((check.height - height) / 2)
-            radius: DesignSystem.radiusSm
-            border.width: 1
-            border.color: check.visualFocus ? DesignSystem.accent : DesignSystem.border
-            color: check.checkState !== Qt.Unchecked ? DesignSystem.actionFill : DesignSystem.bgPrimary
-            Text {
-                anchors.centerIn: parent
-                color: DesignSystem.actionText
-                text: check.checkState === Qt.Checked ? "✓" : check.checkState === Qt.PartiallyChecked ? "−" : ""
-            }
-        }
-        contentItem: Text {
-            leftPadding: check.indicator.width + (check.text ? check.spacing : 0)
-            text: check.text
-            color: DesignSystem.textPrimary
-            font: check.font
-            verticalAlignment: Text.AlignVCenter
         }
     }
 

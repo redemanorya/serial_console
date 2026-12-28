@@ -78,7 +78,7 @@ ApplicationWindow {
 
     function closeTopPopup() {
         if (connectionWizard.opened) connectionWizard.close()
-        else if (settingsDialog.opened) settingsDialog.close()
+        else if (settingsDialog.opened) settingsDialog.dismissTop()
         else if (reconfigureDialog.opened) reconfigureDialog.close()
         else if (serialLimitDialog.opened) serialLimitDialog.close()
         else if (sendCommandEditor.visible) sendCommandEditor.close()
@@ -225,7 +225,7 @@ ApplicationWindow {
             }
         }
         Menu { title: "工具"; MenuItem { text: "设置"; onTriggered: settingsDialog.open() } }
-        Menu { title: "帮助"; MenuItem { text: "关于串口调试平台"; onTriggered: aboutDialog.open() } }
+        Menu { title: "帮助"; MenuItem { text: "关于与更新"; onTriggered: aboutDialog.open() } }
     }
 
     // ═══════════════════════════════════════════════
@@ -239,8 +239,7 @@ ApplicationWindow {
         function onSerialTabCountChanged() { Qt.callLater(root.refreshSerialViews) }
         function onSerialTabLimitReached() { serialLimitDialog.open() }
         function onUpdateCheckResult(result) {
-            updateDialog.details = result
-            updateDialog.open()
+            aboutDialog.open()
         }
     }
 
@@ -516,7 +515,7 @@ ApplicationWindow {
                     }
 
                     SidebarAction {
-                        text: "关于"
+                        text: aboutDialog.integrityAlert ? "关于 · 检查文件" : "关于"
                         symbol: DesignSystem.iconInfo
                         onClicked: aboutDialog.open()
                     }
@@ -853,6 +852,7 @@ ApplicationWindow {
                                         tabPage: tabDelegate.page
                                         activePane: tabDelegate.current
                                         logFontColor: appCore.logFontColor
+                                        timestampColor: appCore.timestampColor
                                         highlightRules: root.sharedHighlightRules
                                         commandUiVisible: sendCommandPopup.visible || sendCommandEditor.visible
                                         onActivateRequested: {
@@ -1091,51 +1091,6 @@ ApplicationWindow {
     ConnectionWizard {
         id: connectionWizard
         parent: Overlay.overlay
-    }
-
-    // 设置对话框
-    Dialog {
-        id: updateDialog
-        objectName: "releaseUpdateDialog"
-        property var details: ({})
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        width: Math.min(520, root.width - 32)
-        z: 10
-        modal: false
-        title: details.hasUpdate ? "发现新版本" : "检查更新"
-        standardButtons: Dialog.Close
-        contentItem: ColumnLayout {
-            spacing: 10
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: {
-                    const status = updateDialog.details
-                    if (status.error) return status.errorMsg
-                    if (!status.hasUpdate) return "当前版本没有可用更新。"
-                    return "当前 " + appCore.currentVersion() + "　可用 " + status.latestVersion + "\n" + status.packageName
-                }
-            }
-            ScrollView {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 150
-                visible: !!updateDialog.details.releaseNotes
-                contentWidth: availableWidth
-                TextArea {
-                    textFormat: TextEdit.PlainText
-                    wrapMode: TextEdit.Wrap
-                    readOnly: true
-                    text: updateDialog.details.releaseNotes || ""
-                }
-            }
-            Button {
-                visible: !!updateDialog.details.hasUpdate
-                text: "打开发布页"
-                onClicked: Qt.openUrlExternally(updateDialog.details.htmlUrl)
-            }
-        }
     }
 
     SettingsDialog {

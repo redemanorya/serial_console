@@ -21,7 +21,7 @@ if (-not $payload.PSIsContainer) {
     throw "Expected a portable package directory: $PortableDirectory"
 }
 
-foreach ($requiredFile in @('serial-monitor.exe', 'serial-monitor-cli.exe', 'qt.conf', 'Qt6Core.dll', 'platforms\qwindows.dll', 'LICENSE')) {
+foreach ($requiredFile in @('serial-monitor.exe', 'serial-monitor-cli.exe', 'serial-update.exe', 'qt.conf', 'Qt6Core.dll', 'platforms\qwindows.dll', 'LICENSE')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload.FullName $requiredFile) -PathType Leaf)) {
         throw "Portable package is missing $requiredFile."
     }
@@ -44,5 +44,6 @@ $setupName = "SerialDebugPlatform-v$Version-Windows-x64-Setup.exe"
 $setupPath = Join-Path $outputPath $setupName
 $sha256 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -LiteralPath "$setupPath.sha256" -Value "$sha256 *$setupName" -Encoding Ascii
+& (Join-Path $PSScriptRoot 'write-update-manifest.ps1') -Version $Version -Directory $outputPath
 Write-Output "Installer: $setupPath"
 Write-Output "SHA-256: $setupPath.sha256"

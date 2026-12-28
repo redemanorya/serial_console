@@ -2,6 +2,9 @@
 #define QML_SERIAL_TAB_PAGE_H
 
 #include "tab_page.h"
+#include "bt_log.h"
+#include <QMap>
+#include <QSet>
 #include "serial_engine.h"
 #include "log_parser.h"
 #include <QAbstractListModel>
@@ -16,6 +19,8 @@
 // ── 日志列表模型 (供 QML ListView 使用) ─────────────────
 class LogListModel : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(bool traceEnabled READ traceEnabled WRITE setTraceEnabled NOTIFY traceEnabledChanged)
+    Q_PROPERTY(QString timeColor READ timeColor WRITE setTimeColor NOTIFY timeColorChanged)
     Q_PROPERTY(bool darkTheme READ darkTheme WRITE setDarkTheme NOTIFY darkThemeChanged)
     Q_PROPERTY(QString logFontColor READ logFontColor WRITE setLogFontColor NOTIFY logFontColorChanged)
 public:
@@ -26,7 +31,8 @@ public:
         ColorRole,
         RawHexRole,
         HtmlDisplayRole,
-        PlainDisplayRole
+        PlainDisplayRole,
+        TraceRole
     };
 
     explicit LogListModel(QObject* parent = nullptr);
@@ -36,9 +42,17 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void appendBatch(const QVector<LogEntry>& entries);
+    void replaceLast(const LogEntry& entry);
     void rebuild(const QVector<LogEntry>& entries);
     void clear();
 
+    QString timeColor() const {return timeColor_;}
+    void setTimeColor(QString color);
+    bool traceEnabled() const { return traceEnabled_; }
+    void setTraceEnabled(bool enabled);
+    Q_INVOKABLE void toggleTraceRow(int row);
+    Q_INVOKABLE QVariantList analyzeSelection(const QString& text, int first = -1, int last = -1) const;
+    Q_INVOKABLE QVariantMap hciDetail(int row) const;
     Q_INVOKABLE QString getText(int row) const;
     Q_INVOKABLE QString getRangeText(int startRow, int startColumn,
                                      int endRow, int endColumn) const;
@@ -60,6 +74,9 @@ public:
     void setMaxEntries(int n);
 
 signals:
+    void traceEnabledChanged();
+    void traceCaughtUp();
+    void timeColorChanged();
     void darkThemeChanged();
     void logFontColorChanged();
 
@@ -72,6 +89,18 @@ private:
     QString timestampColor() const;
     int timestampPrefixLength(const LogEntry& entry) const;
 
+    void scanTrace();
+    void restartTrace();
+    void removeOldest(int count);
+    void retryTail(bool replaced);
+    void refreshMixedRows(int changedRow);
+    bool traceEnabled_=false;
+    QTimer traceTimer_;
+    // Absolute keys survive deque eviction. Each annotation belongs to the
+    // final physical row of a packet, including wrapped device dumps.
+    qint64 base_=0, cursor_=0, pendingFrom_=-1;
+    QMap<qint64,BtLog::Frame> frames_;
+    QSet<qint64> expanded_;
     std::deque<LogEntry> entries_;
     struct HighlightRule {
         QRegularExpression pattern;
@@ -83,7 +112,7 @@ private:
     LogDisplayMode displayMode_ = LogDisplayMode::Auto;
     bool showTimestamp_ = true;
     bool darkTheme_ = true;
-    QString logFontColor_;
+    QString logFontColor_, timeColor_;
 };
 
 // ── 串口 Tab 页 (纯逻辑, 无 QWidget) ────────────────────
@@ -94,6 +123,13 @@ class SerialTabPage : public TabPage {
     Q_PROPERTY(QObject* logModel READ logModel CONSTANT)
     Q_PROPERTY(bool connected READ isConnected NOTIFY connectedChanged)
     Q_PROPERTY(int receiveDisplayMode READ receiveDisplayMode NOTIFY receiveDisplayModeChanged)
+    Q_PROPERTY(int waitingBytes READ waitingBytes NOTIFY waitingChanged)
+    Q_PROPERTY(int splitMode READ splitMode NOTIFY splitChanged)
+    Q_PROPERTY(QString splitArg READ splitArg NOTIFY splitChanged)
+    Q_PROPERTY(bool sending READ sending NOTIFY timingChanged)
+    Q_PROPERTY(int sentCount READ sentCount NOTIFY timingChanged)
+    Q_PROPERTY(QString sendError READ sendError NOTIFY timingChanged)
+    Q_PROPERTY(int zoom READ zoom WRITE setZoom NOTIFY zoomChanged)
     Q_PROPERTY(bool paused READ paused NOTIFY pausedChanged)
     Q_PROPERTY(bool showTimestamp READ showTimestamp NOTIFY showTimestampChanged)
     Q_PROPERTY(bool autoScroll READ autoScroll NOTIFY autoScrollChanged)
@@ -120,6 +156,19 @@ public:
     QObject* logModel() { return &logModel_; }
     bool connected() const { return connected_; }
     int receiveDisplayMode() const { return static_cast<int>(displayMode_); }
+    int zoom() const { return zoom_; }
+    void setZoom(int n) { zoom_=n?qBound(10,n,36):0; emit zoomChanged(); }
+    int waitingBytes() const { return packet_.size(); }
+    Q_INVOKABLE int payloadSize(QString text,bool hex,QString ending) const;
+    int splitMode() const { return splitMode_; }
+    QString splitArg() const { return splitArg_; }
+    bool sending() const { return timed_.isActive(); }
+    int sentCount() const { return sentCount_; }
+    QString sendError() const { return sendError_; }
+    Q_INVOKABLE bool setSplit(int mode, const QString& arg);
+    Q_INVOKABLE QVariantMap modem(const QString& line, bool high) {return engine_.modem(line,high);}
+    Q_INVOKABLE bool startTimed(QString text, bool hex, QString ending, int period, int count);
+    Q_INVOKABLE void stopTimed();
     bool paused() const { return paused_; }
     bool showTimestamp() const { return showTimestamp_; }
     bool autoScroll() const { return autoScroll_; }
@@ -154,12 +203,17 @@ public:
     void applyLogSettings(int maxLines, bool autoScroll);
     void setPortName(const QString& name);
     QJsonArray getRecentLogs(int count) const;
+    QJsonObject recentHci(int count) const;
     int bufferSize() const { return logBuffer_.size(); }
     void insertSeparator(const QString& text);
 
 signals:
     void connectedChanged();
     void receiveDisplayModeChanged();
+    void zoomChanged();
+    void waitingChanged();
+    void splitChanged();
+    void timingChanged();
     void pausedChanged();
     void showTimestampChanged();
     void autoScrollChanged();
@@ -184,15 +238,25 @@ private:
     void processData(const QByteArray& data, const QString& timestamp);
     void flushPending();
     void rebuildModel();
-    void appendEntry(const LogEntry& entry);
+    void appendEntry(LogEntry entry);
     void appendRxEntry(const QByteArray& rawData,
                        const QString& timestamp = QString());
     void appendTxEntry(const QByteArray& rawData);
+    void publishLine(const QByteArray& data, const QString& stamp);
     void flushRemainder();
     void flushRawBurst();
 
+    void acceptPacketBytes(const QByteArray& data, const QString& timestamp);
+    void flushPacket();
+    void tick();
+    virtual qint64 writeBytes(const QByteArray& bytes) { return engine_.sendRaw(bytes); }
+    QTimer packetTimeout_, timed_;
+    int splitMode_ = 0, zoom_ = 0, sentCount_ = 0, repeat_ = 0;
+    QString splitArg_, packetTimestamp_, sendError_;
+    QByteArray packet_, delimiter_, snapshot_;
     SerialEngine engine_;
     LogBuffer logBuffer_;
+    quint64 logSequence_ = 0;
     LogListModel logModel_;
     QTimer* flushTimer_;
     QTimer* remainderTimer_;
@@ -208,6 +272,7 @@ private:
     qint64 rxBytes_;
     qint64 txBytes_;
     QByteArray remainder_;
+    qsizetype publishedBytes_ = 0; // Visible prefix of the still-open RX line.
     QString remainderTimestamp_;
     QByteArray rawBurst_;
     QString rawBurstTimestamp_;

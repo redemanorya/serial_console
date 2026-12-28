@@ -105,9 +105,10 @@ jobs:
         run: |
           version="$(sed -n 's/^SERIAL_APP_VERSION:STRING=//p' build/CMakeCache.txt | tr -d '\r')"
           package_name="SerialDebugPlatform-v${version}-Windows-x64"
-          VERSION="$version" PORTABLE_DIR_NAME="$package_name" bash package.sh
+          # The Windows release signing key stays on the local packaging machine.
+          UNSIGNED_TEST_BUILD=1 VERSION="$version" PORTABLE_DIR_NAME="$package_name-LogColor" bash package.sh
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "portable_dir=dist/$package_name" >> "$GITHUB_OUTPUT"
+          echo "portable_dir=dist/$package_name-LogColor" >> "$GITHUB_OUTPUT"
 
       - name: Package Windows installer
         shell: pwsh
@@ -142,6 +143,7 @@ jobs:
           path: |
             dist/*-Windows-x64.zip*
             dist/*-Windows-x64-Setup.exe*
+            dist/latest.json
           if-no-files-found: error
 
   # ═══════════════════════════════════════════════
@@ -217,7 +219,9 @@ jobs:
   release:
     needs: [build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    # Stable Windows releases are uploaded with the local integrity and update signatures.
+    # CI builds unsigned Windows test artifacts and must not replace those assets.
+    if: startsWith(github.ref, 'refs/tags/') && (contains(github.ref, '-rc') || contains(github.ref, '-test'))
     permissions:
       contents: write
     steps:
@@ -236,6 +240,7 @@ jobs:
             artifacts/macOS-dmg/EmberInterDebugTool-macOS.dmg
             artifacts/Windows-packages/*-Windows-x64.zip*
             artifacts/Windows-packages/*-Windows-x64-Setup.exe*
+            artifacts/Windows-packages/latest.json
             artifacts/Linux-zip/EmberInterDebugTool-Linux.zip
           fail_on_unmatched_files: true
           generate_release_notes: true

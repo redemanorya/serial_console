@@ -14,6 +14,13 @@ void LogBuffer::append(const LogEntry& entry)
     }
 }
 
+void LogBuffer::replaceLast(const LogEntry& entry)
+{
+    QMutexLocker locker(&mutex_);
+    Q_ASSERT(!buffer_.empty());
+    if (!buffer_.empty()) buffer_.back() = entry;
+}
+
 void LogBuffer::clear()
 {
     QMutexLocker locker(&mutex_);

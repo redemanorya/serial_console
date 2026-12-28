@@ -23,8 +23,10 @@ ResizablePopup {
     }
 
     property string themeName: "dark"
-    property int fontSizeIdx: 1
-    readonly property int fontSize: 10 + fontSizeIdx * 2
+    property int fontSizeIdx: 2
+    readonly property int fontSize: 10 + fontSizeIdx
+    property string timestampColor: ""
+    readonly property color previewTime: timestampColor || (DesignSystem.isDark ? "#99ADC3" : "#4B5563")
     property string logFontColor: ""
     readonly property color previewLogColor: logFontColor.length > 0 ? logFontColor
                                               : (DesignSystem.isDark ? "#D4E2F0" : "#0550AE")
@@ -33,11 +35,29 @@ ResizablePopup {
     property string exportFormat: "json"  // "json" | "text"
     property string saveError: ""
 
+    property bool editingTimestamp: false
+    function applyColor(value) {
+        if (editingTimestamp) timestampColor = value.toString()
+        else logFontColor = value.toString()
+    }
+    function dismissTop() {
+        if (picker.visible) picker.dismiss()
+        else root.close()
+    }
+    onAboutToHide: picker.close()
+
+    SettingsColorPicker {
+        id: picker
+        sampler: typeof screenSampler === "undefined" ? null : screenSampler
+        title: root.editingTimestamp ? "选择时间戳颜色" : "选择日志字体颜色"
+        onAccepted: value => root.applyColor(value)
+    }
+
+    // Keep the platform dialog on systems without the Windows screen sampler.
     NativeDialogs.ColorDialog {
-        id: logColorDialog
-        objectName: "logFontColorDialog"
-        title: "选择日志字体颜色"
-        onAccepted: root.logFontColor = selectedColor.toString()
+        id: platformPicker
+        title: picker.title
+        onAccepted: root.applyColor(selectedColor)
     }
 
     function previewAppearance() {
@@ -47,6 +67,7 @@ ResizablePopup {
     function loadDraft(settings) {
         root.themeName = settings.theme === "light" ? "light" : "dark"
         root.fontSizeIdx = DesignSystem.fontSizeIndex(settings.fontSize)
+        root.timestampColor=settings.timestampColor || ""
         root.logFontColor = settings.logFontColor || ""
         maxLogLinesField.text = String(settings.maxLogLines ?? appCore.defaultSettings().maxLogLines)
         root.autoScroll = settings.autoScroll
@@ -66,6 +87,7 @@ ResizablePopup {
             theme: root.themeName,
             fontSize: root.fontSize,
             logFontColor: root.logFontColor,
+            timestampColor: root.timestampColor,
             maxLogLines: Number(maxLogLinesField.text.replace(/,/g, "")),
             maxSerialTabs: serialLimit.currentIndex + 1,
             autoScroll: root.autoScroll,
@@ -173,7 +195,7 @@ ResizablePopup {
                         id: fontSizeSlider
                         objectName: "settingsFontSize"
                         Layout.fillWidth: true
-                        from: 0; to: 4
+                        from: 0; to: 26
                         stepSize: 1
                         snapMode: Slider.SnapAlways
                         value: root.fontSizeIdx
@@ -218,95 +240,22 @@ ResizablePopup {
                     }
                 }
 
-                SettingRow {
-                    label: "日志字体颜色"
-                    alignLabelTop: true
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 5
-
-                        GridLayout {
-                            id: colorControls
-                            columns: width < colorStatus.implicitWidth + colorButtons.implicitWidth + columnSpacing ? 1 : 2
-                            columnSpacing: DesignSystem.spaceSm
-                            rowSpacing: DesignSystem.spaceXs
-                            Layout.fillWidth: true
-                            RowLayout {
-                                id: colorStatus
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 30
-                                spacing: DesignSystem.spaceXs
-                                Rectangle {
-                                    Layout.preferredWidth: 18
-                                    Layout.preferredHeight: 18
-                                    radius: DesignSystem.radiusSm
-                                    color: root.previewLogColor
-                                    border.color: DesignSystem.border
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: root.logFontColor.length > 0 ? root.logFontColor.toUpperCase() : "跟随主题"
-                                    font.family: DesignSystem.fontBody
-                                    font.pixelSize: DesignSystem.fontSizeSm
-                                    color: DesignSystem.textSecondary
-                                }
-                            }
-                            RowLayout {
-                                id: colorButtons
-                                spacing: DesignSystem.spaceXs
-                                Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
-                                Button {
-                                    text: "选择颜色…"
-                                    font.pixelSize: DesignSystem.fontSizeSm
-                                    Layout.preferredHeight: 30
-                                    onClicked: {
-                                        logColorDialog.selectedColor = root.previewLogColor
-                                        logColorDialog.open()
-                                    }
-                                }
-                                Button {
-                                    text: "恢复默认"
-                                    enabled: root.logFontColor.length > 0
-                                    font.pixelSize: DesignSystem.fontSizeSm
-                                    Layout.preferredHeight: 30
-                                    onClicked: root.logFontColor = ""
-                                }
-                            }
-                        }
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(32, colorPreview.implicitHeight + 8)
-                            color: DesignSystem.bgPrimary
-                            radius: DesignSystem.radiusSm
-                            border.color: DesignSystem.border
-
-                            GridLayout {
-                                id: colorPreview
-                                anchors.fill: parent
-                                anchors.leftMargin: DesignSystem.spaceSm
-                                anchors.rightMargin: DesignSystem.spaceSm
-                                anchors.topMargin: DesignSystem.spaceXs
-                                anchors.bottomMargin: DesignSystem.spaceXs
-                                columns: width < previewTimestamp.implicitWidth + previewMessage.implicitWidth + columnSpacing ? 1 : 2
-                                columnSpacing: DesignSystem.spaceSm
-                                rowSpacing: 0
-                                Text {
-                                    id: previewTimestamp
-                                    text: "[15:21:13.041]"
-                                    color: DesignSystem.isDark ? DesignSystem.textSecondary : "#4B5563"
-                                    font.family: DesignSystem.fontMono
-                                    font.pixelSize: root.fontSize
-                                }
-                                Text {
-                                    id: previewMessage
-                                    text: "LineIn Play Init"
-                                    Layout.fillWidth: true
-                                    color: root.previewLogColor
-                                    font.family: DesignSystem.fontMono
-                                    font.pixelSize: root.fontSize
-                                }
-                            }
-                        }
+                ColorRow { label: "日志字体颜色" }
+                ColorRow { label: "时间戳颜色"; stamp: true }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: sample.implicitHeight+16
+                    color: DesignSystem.bgPrimary
+                    border.color: DesignSystem.border
+                    radius: 5
+                    Text {
+                        id: sample
+                        x: 8; y: 8; width: parent.width-16
+                        font.family: DesignSystem.fontMono
+                        font.pixelSize: root.fontSize
+                        wrapMode: Text.WrapAnywhere
+                        textFormat: Text.StyledText
+                        text: "<font color='"+root.previewTime+"'>[15:21:13.041]</font> <font color='"+root.previewLogColor+"'>LineIn Play Init</font>"
                     }
                 }
 
@@ -396,19 +345,6 @@ ResizablePopup {
                     Layout.fillWidth: true
                     height: 1
                     color: DesignSystem.border
-                }
-
-                SettingRow {
-                    label: "软件版本"
-                    Label {
-                        text: appCore.currentVersion()
-                        color: DesignSystem.textSecondary
-                    }
-                    Button {
-                        text: appCore.updateCheckInProgress ? "正在检查…" : "检查更新"
-                        enabled: !appCore.updateCheckInProgress
-                        onClicked: appCore.checkUpdate(true)
-                    }
                 }
 
                 // ── 快捷键 ──
@@ -512,6 +448,39 @@ ResizablePopup {
         font.pixelSize: DesignSystem.fontSizeXl
         font.bold: true
         Layout.topMargin: DesignSystem.spaceSm
+    }
+
+    component ColorRow: SettingRow {
+        id: colors
+        property bool stamp: false
+        readonly property string value: stamp ? root.timestampColor : root.logFontColor
+        readonly property color swatch: stamp ? root.previewTime : root.previewLogColor
+        Rectangle {
+            Layout.preferredWidth: 18; Layout.preferredHeight: 18
+            radius: 4; color: colors.swatch; border.color: DesignSystem.border
+        }
+        Text {
+            Layout.fillWidth: true; Layout.minimumWidth: 56
+            text: colors.value ? colors.value.toUpperCase() : "跟随主题"
+            color: DesignSystem.textSecondary; font.pixelSize: 12
+        }
+        CommandButton {
+            objectName: colors.stamp ? "chooseTimestampColor" : "chooseLogColor"
+            text: "选择颜色"; Layout.preferredWidth: 72; Layout.preferredHeight: 28
+            onClicked: {
+                root.editingTimestamp = colors.stamp
+                if (picker.sampler) picker.choose(colors.swatch)
+                else {
+                    platformPicker.selectedColor = colors.swatch
+                    platformPicker.open()
+                }
+            }
+        }
+        CommandButton {
+            text: "恢复默认"; Layout.preferredWidth: 72; Layout.preferredHeight: 28
+            enabled: !!colors.value
+            onClicked: {if (colors.stamp) root.timestampColor=""; else root.logFontColor=""}
+        }
     }
 
     component SettingRow: RowLayout {

@@ -15,7 +15,6 @@ ResizablePopup {
     property int    currentPage: 0
     property string wizardName: ""
     property string wizardSerialPort: ""
-    property string wizardBaud: "115200"
     property int    wizardDataBits: 8
     property int    wizardParity: 0
     property int    wizardStopBits: 1
@@ -33,7 +32,7 @@ ResizablePopup {
 
     function resetWizard() {
         currentPage = initialPage; wizardName = ""; wizardSerialPort = ""
-        wizardBaud = "115200"; wizardDataBits = 8; wizardParity = 0; wizardStopBits = 1
+        wizardDataBits = 8; wizardParity = 0; wizardStopBits = 1
         wizardShell = Qt.platform.os === "windows" ? "cmd.exe" : ""; wizardSshHost = ""; wizardSshPort = "22"
         wizardSshUser = ""; wizardSshPassword = ""
     }
@@ -154,8 +153,13 @@ ResizablePopup {
                 Rectangle {
                     width: 96; height: 32; radius: DesignSystem.radiusMd
 
-                    property bool canCreate: {
-                        if (root.currentPage === 0) return root.wizardSerialPort !== ""
+                    readonly property bool canCreate: {
+                        const form = wizardForm.item
+                        if (!form) return false
+                        if (root.currentPage === 0) {
+                            return root.wizardSerialPort.trim().length > 0
+                                && form.baudRate > 0 && form.flowControl >= 0
+                        }
                         if (root.currentPage === 2) return root.wizardSshHost !== ""
                         return true
                     }
@@ -172,13 +176,15 @@ ResizablePopup {
                     }
                     MouseArea {
                         id: createHover; anchors.fill: parent
+                        objectName: "wizardCreate"
                         hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         enabled: parent.canCreate
                         onClicked: {
                             var p = {}
                             if (root.currentPage === 0) {
-                                p["type"] = "serial"; p["port"] = root.wizardSerialPort
-                                p["baud"] = parseInt(root.wizardBaud) || 115200
+                                p["type"] = "serial"; p["port"] = root.wizardSerialPort.trim()
+                                p["baud"] = wizardForm.item.baudRate
+                                p["flow_control"] = wizardForm.item.flowControl
                                 p["data_bits"] = root.wizardDataBits
                                 p["parity"] = root.wizardParity
                                 p["stop_bits"] = root.wizardStopBits
@@ -206,6 +212,9 @@ ResizablePopup {
         // 每次打开向导都会重新创建表单，输入值和下拉选项一起恢复默认。
         StackLayout {
             objectName: "wizardPages"
+            // The footer is outside this Component and reads only the loaded form.
+            readonly property int baudRate: baudComboWiz.valid ? Number(baudComboWiz.rate) : 0
+            readonly property int flowControl: wizardFlow.currentIndex
             currentIndex: root.currentPage
             readonly property real pageHeight: [serialPage, terminalPage, sshPage][root.currentPage].implicitHeight
 
@@ -227,6 +236,7 @@ ResizablePopup {
                     }
                     ComboBox {
                         id: serialPortCombo
+                        objectName: "wizardSerialPort"
                         Layout.fillWidth: true; Layout.preferredHeight: 32
                         editable: true; currentIndex: -1
                         displayText: root.wizardSerialPort || "选择串口..."
@@ -242,7 +252,7 @@ ResizablePopup {
                             font.family: DesignSystem.fontBody; font.pixelSize: DesignSystem.fontSizeLg
                             verticalAlignment: Text.AlignVCenter
                         }
-                        onActivated: root.wizardSerialPort = editText
+                        onActivated: index => root.wizardSerialPort = textAt(index)
                         onEditTextChanged: root.wizardSerialPort = editText
                     }
                 }
@@ -256,52 +266,7 @@ ResizablePopup {
                             text: "波特率"; color: DesignSystem.textSecondary
                             font.family: DesignSystem.fontBody; font.pixelSize: DesignSystem.fontSizeMd
                         }
-                        Item {
-                            Layout.fillWidth: true; Layout.preferredHeight: 32
-                            ComboBox {
-                                id: baudComboWiz
-                                anchors.fill: parent
-                                currentIndex: 0
-                                model: ["115200","921600","460800","230400","57600","38400","19200","9600","自定义..."]
-                                visible: currentIndex !== count - 1
-                                background: Rectangle {
-                                    color: DesignSystem.bgTertiary; radius: DesignSystem.radiusSm
-                                    border.width: 1; border.color: DesignSystem.border
-                                }
-                                contentItem: Text {
-                                    leftPadding: 10; rightPadding: 10
-                                    text: parent.displayText
-                                    color: DesignSystem.textPrimary
-                                    font.family: DesignSystem.fontBody; font.pixelSize: DesignSystem.fontSizeLg
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                                onCurrentTextChanged: {
-                                    if (currentText !== "自定义...") {
-                                        root.wizardBaud = currentText
-                                    }
-                                }
-                            }
-                            TextField {
-                                id: customBaudInputWiz
-                                anchors.fill: parent
-                                visible: baudComboWiz.currentIndex === baudComboWiz.count - 1
-                                placeholderText: "输入波特率..."
-                                placeholderTextColor: DesignSystem.textSecondary
-                                color: DesignSystem.textPrimary
-                                font.family: DesignSystem.fontBody; font.pixelSize: DesignSystem.fontSizeLg
-                                verticalAlignment: TextInput.AlignVCenter
-                                inputMethodHints: Qt.ImhDigitsOnly
-                                background: Rectangle {
-                                    color: DesignSystem.bgTertiary; radius: DesignSystem.radiusSm
-                                    border.width: 1
-                                    border.color: customBaudInputWiz.activeFocus ? DesignSystem.accent : DesignSystem.border
-                                }
-                                onTextChanged: {
-                                    var v = parseInt(text)
-                                    if (!isNaN(v) && v > 0) root.wizardBaud = text
-                                }
-                            }
-                        }
+                        BaudPicker { id: baudComboWiz; objectName: "wizardBaud" }
                     }
 
                     ColumnLayout {
@@ -350,7 +315,7 @@ ResizablePopup {
                                 font.family: DesignSystem.fontBody; font.pixelSize: DesignSystem.fontSizeLg
                                 verticalAlignment: Text.AlignVCenter
                             }
-                            onCurrentIndexChanged: root.wizardParity = currentIndex
+                            onCurrentIndexChanged: root.wizardParity = [0,2,3,5,4][currentIndex]
                         }
                     }
 
@@ -375,11 +340,21 @@ ResizablePopup {
                                 font.family: DesignSystem.fontBody; font.pixelSize: DesignSystem.fontSizeLg
                                 verticalAlignment: Text.AlignVCenter
                             }
-                            // Qt6 QSerialPort::StopBits: OneStop=1, OneAndHalfStop=2, TwoStop=3
-                            // parseInt("1.5") 返回 1 会导致 1.5 停止位错误, 使用索引映射
-                            onCurrentIndexChanged: { root.wizardStopBits = currentIndex + 1 }
+                            onCurrentIndexChanged: root.wizardStopBits = [1,3,2][currentIndex]
                         }
                     }
+                }
+                Text { text: "流控"; color: DesignSystem.textSecondary }
+                ComboBox {
+                    id: wizardFlow
+                    objectName: "wizardFlow"
+                    currentIndex: 0
+                    Layout.fillWidth: true; Layout.preferredHeight: 32
+                    model: ["无","硬件 RTS/CTS","软件 XON/XOFF"]
+                    palette.text: DesignSystem.textPrimary
+                    palette.buttonText: DesignSystem.textPrimary
+                    palette.base: DesignSystem.bgTertiary
+                    background: Rectangle {color: DesignSystem.bgTertiary; radius: 4; border.color: DesignSystem.border}
                 }
             }
 

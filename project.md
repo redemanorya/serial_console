@@ -5,14 +5,14 @@
 | 项目 | 内容 |
 |------|------|
 | 产品名 | 串口调试平台 |
-| 当前版本 | 2.0.0-rc2 |
+| 当前版本 | 2.0.2 |
 | 语言标准 | C++17 |
 | UI | Qt 6 QML / Qt Quick Controls 2 |
 | 构建系统 | CMake 3.16+ / Ninja |
 | 许可证 | MIT |
 | 已验证平台 | Windows 10 x64+，MSYS2 UCRT64 |
 
-内部 CMake 工程名仍为 `EmberInterDebugTool`，用于保持旧配置和升级兼容；用户界面、文档和发布包统一使用“串口调试平台”。
+工程名为 `serial_console`。Windows 安装版在开始菜单中显示为“serial console”。
 
 ## Windows 构建依赖
 
@@ -49,29 +49,26 @@ ctest --test-dir build --output-on-failure
 
 - `build/bin/serial-monitor.exe`：GUI。
 - `build/bin/serial-monitor-cli.exe`：CLI，通过 IPC 操作 GUI 中的会话。
-- `build/bin/serial_log_tests.exe`、`cli_ipc_tests.exe`：测试程序。
+- `build/bin/serial-update.exe` 用于验证并应用 Windows 更新。构建需要 .NET Framework 4.x 编译器。
+- Windows 的六组 CTest 覆盖串口日志、蓝牙界面、CLI 通信、连接向导、屏幕取色和更新校验。
 
 ## 打包发布
 
-完成 Release 构建后，在 MSYS2 UCRT64 中运行：
+完成 Release 构建后，在持有发布密钥的机器上使用 MSYS2 UCRT64 构建便携版。
 
 ```bash
-./package.sh
+bash package.sh
 ```
 
-输出：
-
-- `dist/SerialDebugPlatform-v2.0.0-rc1-Windows-x64-LogColor/`：固定便携目录，GUI 和 CLI 路径随版本更新保持一致。
-- `dist/SerialDebugPlatform-v2.0.0-rc2-Windows-x64.zip`：二进制发布包，文件名随版本更新。
-- 同名 `.sha256`：压缩包校验值。
+在 PowerShell 中按 [README](README.md#本地制作安装包) 构建安装包并签署两份校验文件。正式版附件包括 `latest.json`、Windows x64 ZIP 和 Setup.exe，以及两个包各自的 `.sha256` 和 `.sha256.sig`。使用同一套已验证的构建。无发布密钥时可用 `UNSIGNED_TEST_BUILD=1 bash package.sh` 制作测试包。
 
 源码交付包不应包含 `.git/`、`build*/`、部署临时目录或 `dist/` 二进制产物。二进制包与源码包分别分发。
 
 ## 更新检查
 
-Windows 便携版启用自动检查后在每次启动时查询一次 GitHub Releases，也可在设置中手动检查。发现兼容的新版时会显示版本、发布说明和发布页入口，用户可择时下载并替换便携版。RC 版可以发现更新的 RC 或正式版，正式版只提示正式版。
+Windows 正式版优先读取最新 Release 下的 `latest.json`，读取失败时回退到 GitHub Releases API。自动检查复用 24 小时内的成功结果。手动检查跳过结果缓存，并遵守各更新源的限流时间。
 
-构建参数 `SERIAL_UPDATE_REPOSITORY` 定义更新源，默认使用 `redemanorya/serial_console`。公开 Release 需附带 `*-Windows-x64.zip`，建议同时上传同名 `.sha256`。Windows CI 根据发布标签设置 `SERIAL_APP_VERSION`，使用 `package.sh` 生成 ZIP 和校验文件。
+构建参数 `SERIAL_UPDATE_REPOSITORY` 定义更新源，默认使用 `redemanorya/serial_console`。正式版由维护者上传本地签名包。CI 的 Windows 测试包缺少签名，不能覆盖正式版。
 
 ## 目录说明
 

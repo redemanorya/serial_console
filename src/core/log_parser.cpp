@@ -2,6 +2,9 @@
 #include <QDateTime>
 #include <QStringList>
 #include <QStringDecoder>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 // ANSI 颜色码 → 颜色映射表 (适合深色背景, GitHub Dark 风格)
 // 索引: 0-7 标准色, 8-15 亮色
 static const QHash<int, QString> ansiColorMap = {
@@ -466,10 +469,54 @@ QString LogParser::formatCompactHex(const QByteArray& data)
     return QString::fromLatin1(data.toHex(' ').toUpper());
 }
 
+// Only try the legacy codec after UTF-8 fails. Random protocol bytes can
+// also be legal CP936 pairs, so require text structure and Chinese content.
+static QString legacyLogText(const QByteArray& bytes)
+{
+    int pairs = 0;
+    int ascii = 0;
+    bool terminated = false;
+    for (qsizetype i = 0; i < bytes.size(); ++i) {
+        const auto c = static_cast<uchar>(bytes[i]);
+        if (c == '\r' || c == '\n') { terminated = true; continue; }
+        if (c == '\t' || c == 0x1b) continue;
+        if (c >= 0x20 && c <= 0x7e) { ++ascii; continue; }
+        if (c < 0x81 || c > 0xfe || ++i >= bytes.size()) return {};
+        const auto trail = static_cast<uchar>(bytes[i]);
+        if (trail < 0x40 || trail == 0x7f || trail > 0xfe) return {};
+        ++pairs;
+    }
+    if (!pairs || (!terminated && ascii < 4) || (pairs < 2 && ascii < 4)) return {};
+
+#ifdef Q_OS_WIN
+    // Use the Windows code page explicitly, independent of the system locale.
+    QString decoded(bytes.size(), Qt::Uninitialized);
+    const int length = MultiByteToWideChar(936, MB_ERR_INVALID_CHARS, bytes.constData(),
+                                           int(bytes.size()), reinterpret_cast<wchar_t*>(decoded.data()),
+                                           int(decoded.size()));
+    if (!length) return {};
+    decoded.resize(length);
+#else
+    QStringDecoder decoder("GBK", QStringConverter::Flag::Stateless);
+    if (!decoder.isValid()) return {};
+    const QString decoded = decoder.decode(bytes);
+    if (decoder.hasError()) return {};
+#endif
+    for (const QChar ch : decoded) {
+        const auto u = ch.unicode();
+        if ((u >= 0x4e00 && u <= 0x9fff) ||
+            (ascii >= 4 && ((u >= 0x3000 && u <= 0x303f) || (u >= 0xff01 && u <= 0xff5e))))
+            return decoded;
+    }
+    return {};
+}
+
 QString LogParser::decodeEscapedText(const QByteArray& data)
 {
     if (!isBinaryData(data))
         return QString::fromUtf8(data);
+    const QString legacy = legacyLogText(data);
+    if (!legacy.isEmpty()) return legacy;
 
     QString output;
     output.reserve(data.size());
@@ -500,7 +547,7 @@ QString LogParser::decodeEscapedText(const QByteArray& data)
         }
 
         static constexpr char digits[] = "0123456789ABCDEF";
-        output += QLatin1Char('\\');
+        output += QStringLiteral("\\x");
         output += QLatin1Char(digits[byte >> 4]);
         output += QLatin1Char(digits[byte & 0x0F]);
         ++i;
@@ -525,6 +572,16 @@ bool LogParser::isBinaryData(const QByteArray& data)
     return false;
 }
 
+// A split UTF-8/GBK character can make an otherwise clean second read
+// look like a binary packet. Only join if the combined text decodes strictly.
+bool LogParser::isTextContinuation(const QByteArray& prefix, const QByteArray& tail)
+{
+    if (prefix.isEmpty() || tail.isEmpty() || static_cast<uchar>(prefix.back()) < 0x80)
+        return false;
+    const auto joined = prefix + tail;
+    return !isBinaryData(joined) || !legacyLogText(joined).isEmpty();
+}
+
 bool LogParser::displaysAsHex(const QByteArray& data, LogDisplayMode mode)
 {
     if (mode != LogDisplayMode::Auto)
@@ -532,7 +589,11 @@ bool LogParser::displaysAsHex(const QByteArray& data, LogDisplayMode mode)
     if (!isBinaryData(data))
         return false;
 
-    // Require line structure and a readable prefix before treating mixed bytes as text.
+    if (!legacyLogText(data).isEmpty()) return false;
+
+    // A read can start at the tail of a previous line. A short, clean first
+    // line followed by clear text must not turn the entire burst into HEX.
+    // A binary header before an embedded LF is not a clean first line.
     if (!data.contains('\r') && !data.contains('\n'))
         return true;
     const auto printable = [](unsigned char byte) { return byte >= 0x20 && byte <= 0x7E; };
@@ -543,14 +604,23 @@ bool LogParser::displaysAsHex(const QByteArray& data, LogDisplayMode mode)
     qsizetype prefixEnd = start;
     while (prefixEnd < data.size() && printable(data[prefixEnd]))
         ++prefixEnd;
-    if (prefixEnd - start < 7)
+    const bool shortPrefix = prefixEnd - start < 7;
+    if (shortPrefix && (prefixEnd == data.size() ||
+                        (data[prefixEnd] != '\r' && data[prefixEnd] != '\n')))
         return true;
 
-    qsizetype textBytes = 0;
+    qsizetype textBytes = 0, run = 0, longest = 0;
     for (const char byte : data) {
-        if (printable(byte) || byte == '\r' || byte == '\n' || byte == '\t')
+        if (printable(byte)) {
             ++textBytes;
+            longest = qMax(longest, ++run);
+        } else {
+            run = 0;
+            if (byte == '\r' || byte == '\n' || byte == '\t') ++textBytes;
+            else if (shortPrefix && static_cast<uchar>(byte) < 0x20 && byte != 0x1b) return true;
+        }
     }
+    if (shortPrefix) return longest < 7 || textBytes * 5 < data.size() * 4;
     return textBytes * 5 < data.size() * 3;
 }
 

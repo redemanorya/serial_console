@@ -1,10 +1,7 @@
 #include "app_core.h"
-#include "release_update.h"
 #include <QSerialPortInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QNetworkRequest>
-#include <QNetworkReply>
 #include <QCoreApplication>
 #include <QTimer>
 #include <QDateTime>
@@ -20,6 +17,10 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <dwmapi.h>
+#include <QQmlContext>
+#include "screen_sampler.h"
+#include "integrity_check.h"
+#include <QQuickWindow>
 #endif
 
 // 平台默认 shell
@@ -32,6 +33,17 @@ static QString defaultShell()
 #endif
 }
 
+static QString updateSuffix(const OnlineUpdate& updater)
+{
+#ifdef Q_OS_WIN
+    return updater.installed() ? "-Windows-x64-Setup.exe" : "-Windows-x64.zip";
+#elif defined(Q_OS_MACOS)
+    return "-macOS.dmg";
+#else
+    return "-Linux.zip";
+#endif
+}
+
 AppCore::AppCore(QObject* parent)
     : QObject(parent)
     , ipcServer_(nullptr)
@@ -39,10 +51,18 @@ AppCore::AppCore(QObject* parent)
     , currentTabIdx_(-1)
     , rxBytes_(0)
     , txBytes_(0)
-    , networkManager_(nullptr)
+    , checker_(updateNetwork_, updateSettings_, QStringLiteral(SERIAL_UPDATE_REPOSITORY),
+               currentVersion(), updateSuffix(updater_))
     , uptimeTimer_(nullptr)
 {
     statusText_ = QString::fromUtf8("就绪");
+    connect(&checker_, &UpdateChecker::runningChanged, this, &AppCore::updateCheckInProgressChanged);
+    connect(&checker_, &UpdateChecker::finished, this, [this](const QJsonObject& result) {
+        updater_.offer(result);
+        if (result["manual"].toBool() || (!result["cached"].toBool() && result["hasUpdate"].toBool()
+            && ConfigManager::instance().config().display.autoCheckUpdate))
+            emit updateCheckResult(result);
+    });
     portConfigText_ = "";
     uptimeText_ = "";
 
@@ -262,7 +282,17 @@ void AppCore::applyWindowTheme(QObject* window, bool dark, const QString& captio
 
 void AppCore::init(QQmlApplicationEngine* engine)
 {
+#ifdef Q_OS_WIN
+    engine->rootContext()->setContextProperty("screenSampler", new ScreenSampler(engine));
+    auto* integrity = new IntegrityCheck(updateNetwork_, QCoreApplication::applicationDirPath(),
+                                         currentVersion(), engine);
+    engine->rootContext()->setContextProperty("integrityCheck", integrity);
+    connect(engine, &QQmlApplicationEngine::objectCreated, integrity, [integrity](QObject* root) {
+        if (auto* window = qobject_cast<QQuickWindow*>(root)) integrity->afterFirstFrame(window);
+    }, Qt::SingleShotConnection);
+#else
     Q_UNUSED(engine);
+#endif
 
     // 启动 IPC 服务器
     ipcServer_ = new IPCServer(this);
@@ -278,10 +308,12 @@ void AppCore::init(QQmlApplicationEngine* engine)
     refreshSerialPorts();
 
     spdlog::info("AppCore initialized");
-    QTimer::singleShot(2500, this, [this]() {
-        if (!userRequestedUpdateCheck_ && ConfigManager::instance().config().display.autoCheckUpdate)
+    const auto autoCheck = [this]() {
+        if (ConfigManager::instance().config().display.autoCheckUpdate)
             checkUpdate(false);
-    });
+    };
+    connect(&checker_, &UpdateChecker::automaticDue, this, autoCheck);
+    QTimer::singleShot(2500, this, autoCheck);
 }
 
 // ── 已使用端口跟踪 ───────────────────────────────────────
@@ -362,20 +394,24 @@ void AppCore::addTab(TabPage* page)
             for (const auto& saved : ConfigManager::instance().config().savedPorts) {
                 if (!matchesSerialPort(saved, sp->portName())) continue;
                 sp->setShowTimestamp(saved.showTimestamp);
+                sp->setReceiveDisplayMode(saved.receiveMode);
                 break;
             }
-            connect(sp, &SerialTabPage::showTimestampChanged, this, [sp]() {
+            auto saveDisplay=[sp]() {
                 auto& manager = ConfigManager::instance();
                 bool changed = false;
                 for (auto& saved : manager.config().savedPorts) {
                     if (!matchesSerialPort(saved, sp->portName()) ||
-                        saved.showTimestamp == sp->showTimestamp()) continue;
+                        (saved.showTimestamp == sp->showTimestamp() && saved.receiveMode==sp->receiveDisplayMode())) continue;
+                    saved.receiveMode=sp->receiveDisplayMode();
                     saved.showTimestamp = sp->showTimestamp();
                     changed = true;
                 }
                 if (changed)
                     manager.save();
-            });
+            };
+            connect(sp,&SerialTabPage::showTimestampChanged,this,saveDisplay);
+            connect(sp,&SerialTabPage::receiveDisplayModeChanged,this,saveDisplay);
             connect(sp, &SerialTabPage::logEntryCreated, this,
                     [this](const LogEntry& entry) {
                 if (ipcServer_) ipcServer_->broadcastLog(entry, TabType::Serial);
@@ -386,7 +422,7 @@ void AppCore::addTab(TabPage* page)
             connect(sp, &SerialTabPage::rawDataReceived, this,
                     [this](const QByteArray& data, const QString& port,
                            const QString& timestamp) {
-                if (ipcServer_) ipcServer_->broadcastRawData(data, port, timestamp);
+                if (ipcServer_ && ipcServer_->clientCount()) ipcServer_->broadcastRawData(data, port, timestamp);
             });
         }
     }
@@ -523,11 +559,13 @@ void AppCore::confirmConnection(const QJsonObject& params)
         sp.databits = static_cast<QSerialPort::DataBits>(params["data_bits"].toInt(8));
         sp.parity = static_cast<QSerialPort::Parity>(params["parity"].toInt(0));
         sp.stopbits = static_cast<QSerialPort::StopBits>(params["stop_bits"].toInt(1));
+        sp.flowcontrol=static_cast<QSerialPort::FlowControl>(params["flow_control"].toInt());
 
         auto* page = new SerialTabPage(this);
         page->setPortName(sp.port);
         addTab(page);
         sp.showTimestamp = page->showTimestamp();
+        sp.receiveMode=page->receiveDisplayMode();
 
         QJsonObject connParams;
         connParams["port"] = sp.port;
@@ -535,6 +573,7 @@ void AppCore::confirmConnection(const QJsonObject& params)
         connParams["data_bits"] = static_cast<int>(sp.databits);
         connParams["parity"] = static_cast<int>(sp.parity);
         connParams["stop_bits"] = static_cast<int>(sp.stopbits);
+        connParams["flow_control"]=int(sp.flowcontrol);
         // 先显示"连接中"
         statusText_ = QString::fromUtf8("○ %1 连接中...").arg(sp.port);
         emit statusTextChanged();
@@ -692,6 +731,7 @@ void AppCore::connectSavedPort(int index)
         connParams["data_bits"] = static_cast<int>(sp.databits);
         connParams["parity"] = static_cast<int>(sp.parity);
         connParams["stop_bits"] = static_cast<int>(sp.stopbits);
+        connParams["flow_control"]=int(sp.flowcontrol);
 
         // 先显示"连接中"
         statusText_ = QString::fromUtf8("○ %1 连接中...").arg(sp.port);
@@ -827,6 +867,10 @@ void AppCore::closeTab(int index)
                   page ? page->tabTitle().toStdString() : "null");
     if (page) {
         // 1. 断开信号 + 清理引用 (防止回调访问无效状态)
+        if (removedSerial && page->isConnected() && ipcServer_ && ipcServer_->clientCount()>0) {
+            auto* sp=static_cast<SerialTabPage*>(page);
+            ipcServer_->broadcastStatus(sp->portName(),false,{},sp->rxBytes(),sp->txBytes(),0,TabType::Serial);
+        }
         removeTab(page);
         // 2. 关闭底层连接
         page->closeConnection();
@@ -871,6 +915,29 @@ static QString normalizedLogFontColor(const QString& value)
     return color.isValid() ? color.name(QColor::HexRgb) : QString();
 }
 
+QStringList AppCore::rates() const {return ConfigManager::instance().config().display.rates;}
+
+bool AppCore::saveRates(QStringList values)
+{
+    QStringList valid;
+    for (const auto& s:values) {
+        if (s.toInt()<=0 || valid.contains(QString::number(s.toInt()))) return false;
+        valid.append(QString::number(s.toInt()));
+    }
+    if (valid.isEmpty()) return false;
+    auto& m=ConfigManager::instance();
+    auto before=rates();
+    m.config().display.rates=valid;
+    if (!m.save()) {m.config().display.rates=before;return false;}
+    emit ratesChanged();
+    return true;
+}
+
+QString AppCore::timestampColor() const
+{
+    return normalizedLogFontColor(ConfigManager::instance().config().display.timestampColor);
+}
+
 QString AppCore::logFontColor() const
 {
     return normalizedLogFontColor(ConfigManager::instance().config().display.logFontColor);
@@ -884,7 +951,8 @@ bool AppCore::saveSettings(const QVariantMap& settings)
     const QString theme = settings.value("theme", display.theme).toString();
     const QString format = settings.value("exportFormat", display.exportFormat).toString();
     display.theme = theme == "light" ? "light" : "dark";
-    display.fontSize = qBound(10, settings.value("fontSize", display.fontSize).toInt(), 18);
+    display.fontSize = qBound(10, settings.value("fontSize", display.fontSize).toInt(), 36);
+    display.timestampColor=normalizedLogFontColor(settings.value("timestampColor",display.timestampColor).toString());
     display.bufferSize = qBound(100, settings.value("maxLogLines", display.bufferSize).toInt(), 1000000);
     display.maxSerialTabs = qBound(1, settings.value("maxSerialTabs", display.maxSerialTabs).toInt(), serialTabLimit());
     display.autoScroll = settings.value("autoScroll", display.autoScroll).toBool();
@@ -900,7 +968,7 @@ bool AppCore::saveSettings(const QVariantMap& settings)
         if (auto* page = qobject_cast<SerialTabPage*>(tabModel_.tabAt(i)))
             page->applyLogSettings(display.bufferSize, display.autoScroll);
     }
-    if (normalizedLogFontColor(previous.logFontColor) != display.logFontColor)
+    if (previous.timestampColor!=display.timestampColor || normalizedLogFontColor(previous.logFontColor) != display.logFontColor)
         emit logFontColorChanged();
     if (previous.maxSerialTabs != display.maxSerialTabs)
         emit maxSerialTabsChanged();
@@ -912,6 +980,7 @@ static QVariantMap settingsMap(const DisplayConfig& display)
     return {
         {"theme", display.theme},
         {"fontSize", display.fontSize},
+        {"timestampColor", normalizedLogFontColor(display.timestampColor)},
         {"logFontColor", normalizedLogFontColor(display.logFontColor)},
         {"maxLogLines", qBound(100, display.bufferSize, 1000000)},
         {"maxSerialTabs", display.maxSerialTabs},
@@ -939,60 +1008,32 @@ QString AppCore::currentVersion() const
     return QString("v%1").arg(QCoreApplication::applicationVersion());
 }
 
+void AppCore::cancelCheck()
+{
+    checker_.cancel();
+}
+
+QString AppCore::restartWarning() const
+{
+    QStringList ports;
+    int running=0;
+    for (int i=0;i<tabModel_.count();++i) {
+        if (auto* page=qobject_cast<SerialTabPage*>(tabModel_.tabAt(i))) {
+            if (page->isConnected()) ports<<page->portName();
+            if (page->sending()) ++running;
+        }
+    }
+    return (ports.isEmpty()?QString():ports.join("、")+" 将断开。")+
+        QString("将停止 %1 个定时发送任务并退出所有会话，CLI 监听会结束。请先保存日志。重启后不会自动发送。").arg(running);
+}
+
 void AppCore::checkUpdate(bool userRequested)
 {
-    if (userRequested) userRequestedUpdateCheck_ = true;
-    if (updateCheckInProgress_) return;
-    updateCheckInProgress_ = true;
-    emit updateCheckInProgressChanged();
-    if (!networkManager_) networkManager_ = new QNetworkAccessManager(this);
-
-    const QString repository = QStringLiteral(SERIAL_UPDATE_REPOSITORY);
-    QNetworkRequest request(QUrl("https://api.github.com/repos/" + repository + "/releases?per_page=30"));
-    request.setHeader(QNetworkRequest::UserAgentHeader, "SerialDebugPlatform-UpdateCheck");
-    request.setRawHeader("Accept", "application/vnd.github+json");
-    request.setTransferTimeout(10000);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                         QNetworkRequest::SameOriginRedirectPolicy);
-
-    auto* reply = networkManager_->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, repository]() {
-        reply->deleteLater();
-        const bool manual = userRequestedUpdateCheck_;
-        userRequestedUpdateCheck_ = false;
-        QJsonObject result{{"manual", manual}, {"hasUpdate", false}, {"error", false}};
-        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (reply->error() != QNetworkReply::NoError) {
-            result["error"] = true;
-            result["errorMsg"] = status == 404
-                ? QStringLiteral("更新源不可访问，请确认 %1 已公开并发布 Release。").arg(repository)
-                : reply->errorString();
-        } else {
-            const auto releases = QJsonDocument::fromJson(reply->readAll());
-            if (!releases.isArray()) {
-                result["error"] = true;
-                result["errorMsg"] = QStringLiteral("更新源返回了无法识别的数据。");
-            } else {
-#ifdef Q_OS_WIN
-                const QString suffix = QStringLiteral("-Windows-x64.zip");
-#elif defined(Q_OS_MACOS)
-                const QString suffix = QStringLiteral("-macOS.dmg");
-#else
-                const QString suffix = QStringLiteral("-Linux.zip");
-#endif
-                const auto available = ReleaseUpdate::newestCompatible(
-                    releases.array(), currentVersion(), repository, suffix);
-                for (auto it = available.constBegin(); it != available.constEnd(); ++it)
-                    result[it.key()] = it.value();
-                result["hasUpdate"] = !available.isEmpty();
-            }
-        }
-        updateCheckInProgress_ = false;
-        emit updateCheckInProgressChanged();
-        if (manual || (ConfigManager::instance().config().display.autoCheckUpdate &&
-                       result["hasUpdate"].toBool()))
-            emit updateCheckResult(result);
-    });
+    if (updater_.busy()) {
+        if (userRequested) emit updateCheckResult(updater_.state());
+        return;
+    }
+    checker_.check(userRequested);
 }
 
 
@@ -1348,6 +1389,9 @@ void AppCore::onIpcCommand(const QString& clientId, const QString& cmd,
             return;
         }
         TabPage* target = sp ? static_cast<TabPage*>(sp) : page;
+        if (sp && params["wait_rx"].toBool()) {
+            data["wait_rx"]=true;
+        }
         data["connected"] = target ? target->isConnected() : false;
         data["rx_bytes"] = target ? target->rxBytes() : 0;
         data["tx_bytes"] = target ? target->txBytes() : 0;
@@ -1422,6 +1466,7 @@ void AppCore::onIpcCommand(const QString& clientId, const QString& cmd,
         spEntry.stopbits = static_cast<QSerialPort::StopBits>(c["stop_bits"].toInt(1));
         spEntry.name.clear();  // summary 显示为端口名
         spEntry.showTimestamp = sp->showTimestamp();
+        spEntry.receiveMode=sp->receiveDisplayMode();
         saveSessionPort(spEntry);
 
         data["message"] = "Connecting...";
@@ -1433,7 +1478,7 @@ void AppCore::onIpcCommand(const QString& clientId, const QString& cmd,
 
     if (cmd == "send_text" || cmd == "send_hex" || cmd == "send_file" ||
         cmd == "disconnect" ||
-        cmd == "get_logs" || cmd == "set_filter" || cmd == "export_logs" ||
+        cmd == "get_logs" || cmd == "get_hci" || cmd == "set_filter" || cmd == "export_logs" ||
         cmd == "pause" || cmd == "resume") {
 
         int targetIndex = -1;
@@ -1482,6 +1527,10 @@ void AppCore::onIpcCommand(const QString& clientId, const QString& cmd,
             return;
         }
 
+        if (cmd == "get_hci") {
+            ipcServer_->sendResponse(clientId, reqId, true, sp->recentHci(params["count"].toInt(100)));
+            return;
+        }
         if (cmd == "get_logs") {
             int count = params["count"].toInt(100);
             QJsonArray entries = sp->getRecentLogs(qMin(count, 500));
@@ -1601,74 +1650,64 @@ void AppCore::deleteSavedPortForTab(int index)
     }
 }
 
-bool AppCore::reconfigureTab(int index, const QJsonObject& newParams)
+// Empty on success. Report persistence errors before disturbing a live port.
+QString AppCore::reconfigureTab(int index, const QJsonObject& newParams)
 {
-    SerialTabPage* page = qobject_cast<SerialTabPage*>(tabModel_.tabAt(index));
-    if (!page) {
-        spdlog::warn("AppCore::reconfigureTab: tab {} is not a serial tab", index);
-        return false;
-    }
+    auto* page = qobject_cast<SerialTabPage*>(tabModel_.tabAt(index));
+    if (!page) return QStringLiteral("串口会话已关闭");
 
-    const QString newPort = newParams["port"].toString();
-    if (newPort.isEmpty()) return false;
-    if (auto* existing = resolveSerialTab(QJsonObject{{"port", newPort}}); existing && existing != page)
-        return false;
-    int newBaud = newParams["baud"].toInt(115200);
-    int newDataBits = newParams["data_bits"].toInt(8);
-    int newParity = newParams["parity"].toInt(0);
-    int newStopBits = newParams["stop_bits"].toInt(1);
-
-    spdlog::info("AppCore::reconfigureTab: index={}, port={}, baud={}, {}N{}",
-                 index, newPort.toStdString(), newBaud, newDataBits, newStopBits);
+    const QString port = newParams["port"].toString().trimmed();
+    const int baud = newParams["baud"].toInt();
+    const int bits = newParams["data_bits"].toInt();
+    const int parity = newParams["parity"].toInt(-1);
+    const int stop = newParams["stop_bits"].toInt();
+    const int flow = newParams["flow_control"].toInt(-1);
+    if (port.isEmpty() || baud <= 0 || bits < 5 || bits > 8 ||
+        parity < 0 || parity == 1 || parity > 5 || stop < 1 || stop > 3 || flow < 0 || flow > 2)
+        return QStringLiteral("请检查串口参数");
+    if (auto* other = resolveSerialTab(QJsonObject{{"port", port}}); other && other != page)
+        return QStringLiteral("该串口已在其他会话打开");
 
     const int savedIdx = findSavedPortForTab(index);
-
-    // 1. 断开当前连接 (closeConnection 内部同步等待引擎关闭)
-    bool wasConnected = page->isConnected();
-    if (wasConnected) {
-        page->closeConnection();
+    if (savedIdx >= 0) {
+        auto& manager = ConfigManager::instance();
+        SavedPort sp = manager.config().savedPorts[savedIdx];
+        sp.port = port;
+        sp.baudrate = baud;
+        sp.databits = static_cast<QSerialPort::DataBits>(bits);
+        sp.parity = static_cast<QSerialPort::Parity>(parity);
+        sp.stopbits = static_cast<QSerialPort::StopBits>(stop);
+        sp.flowcontrol = static_cast<QSerialPort::FlowControl>(flow);
+        sp.showTimestamp = page->showTimestamp();
+        sp.receiveMode = page->receiveDisplayMode();
+        if (!manager.updateSavedPort(savedIdx, sp))
+            return QStringLiteral("无法保存串口配置，请检查文件权限");
     }
 
-    // 2. 更新端口占用追踪 (如果串口号变了)
-    QString oldPort = tabConnParams_[page]["port"].toString();
-    if (oldPort != newPort) {
+    // Close any worker still retrying the old port. An offline tab stays offline.
+    const bool wasConnected = page->isConnected();
+    page->closeConnection();
+    const QString oldPort = page->portName();
+    auto params = newParams;
+    params["port"] = port;
+    page->updateConnParams(params);
+    tabConnParams_[page] = params;
+    if (oldPort != port) {
         usedPorts_.remove(oldPort);
-        usedPorts_.insert(newPort);
+        usedPorts_.insert(port);
+        page->setPortName(port);
         refreshSerialPorts();
     }
-
-    // 3. 更新 TabPage 的连接参数
-    page->updateConnParams(newParams);
-    page->setPortName(newPort);
-
-    // 4. 更新 AppCore 存储的连接参数
-    tabConnParams_[page] = newParams;
-    tabConnectTimes_[page] = QDateTime::currentDateTime();
-
-    // 5. 同步更新已保存会话
-    if (savedIdx >= 0) {
-        SavedPort sp = ConfigManager::instance().config().savedPorts[savedIdx];
-        sp.port = newPort;
-        sp.baudrate = newBaud;
-        sp.databits = static_cast<QSerialPort::DataBits>(newDataBits);
-        sp.parity = static_cast<QSerialPort::Parity>(newParity);
-        sp.stopbits = static_cast<QSerialPort::StopBits>(newStopBits);
-        sp.showTimestamp = page->showTimestamp();
-        ConfigManager::instance().updateSavedPort(savedIdx, sp);
-        savedPortModel_.load();
-        refreshSavedPortConnected();
-    }
-
-    // 6. 更新状态栏 (参数显示)
+    if (savedIdx >= 0) savedPortModel_.load();
+    refreshSavedPortConnected();
     updateStatus();
 
-    // 7. 重新连接 — 先插入分隔线，再重连
-    const QString sepText = QString::fromUtf8("--- 已重连 @ %1 ---").arg(page->serialConfigText());
-    page->insertSeparator(sepText);
-    page->reconnect();
-
-    spdlog::info("AppCore::reconfigureTab: done, reconnecting with new params");
-    return true;
+    if (wasConnected) {
+        tabConnectTimes_[page] = QDateTime::currentDateTime();
+        page->insertSeparator(QStringLiteral("--- 正在重连 @ %1 ---").arg(page->serialConfigText()));
+        page->reconnect();
+    }
+    return {};
 }
 
 // ── 会话列表右键菜单操作 ──────────────────────────────────

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import EmberDesign 1.0
+import "LineEndings.js" as Endings
 
 ResizablePopup {
     id: root
@@ -18,7 +19,6 @@ ResizablePopup {
     property string commandUid: ""
     property string commandName: ""
     property string errorText: ""
-    property var endings: ["CRLF", "LF", "CR", "NONE"]
 
     palette.base: DesignSystem.bgPrimary
     palette.text: DesignSystem.textPrimary
@@ -34,7 +34,7 @@ ResizablePopup {
         noteInput.text = command.note || ""
         payloadInput.text = command.payload || ""
         formatInput.currentIndex = command.format === "hex" ? 1 : 0
-        endingInput.currentIndex = Math.max(0, endings.indexOf(command.ending))
+        endingInput.currentIndex = Math.max(0, endingInput.indexOfValue(command.ending))
         errorText = ""
         requestedGeometry = Qt.rect(-1, -1, defaultWidth, defaultHeight)
         open()
@@ -69,7 +69,7 @@ ResizablePopup {
                 name: nameInput.text,
                 note: noteInput.text,
                 format: formatInput.currentIndex === 1 ? "hex" : "text",
-                ending: endings[endingInput.currentIndex],
+                ending: endingInput.currentValue,
                 payload: payloadInput.text
             })
         }
@@ -120,6 +120,7 @@ ResizablePopup {
                         ComboBox {
                             id: formatInput
                             objectName: "quickCommandFormat"
+                            Layout.preferredWidth: 84
                             model: ["文本", "HEX"]
                             Accessible.name: "发送格式"
                         }
@@ -128,7 +129,10 @@ ResizablePopup {
                             id: endingInput
                             objectName: "quickCommandEnding"
                             visible: formatInput.currentIndex === 0
-                            model: ["CRLF", "LF", "CR", "无"]
+                            Layout.preferredWidth: 124
+                            model: Endings.choices
+                            textRole: "label"
+                            valueRole: "code"
                             Accessible.name: "文本行尾"
                         }
                         Item { Layout.fillWidth: true }

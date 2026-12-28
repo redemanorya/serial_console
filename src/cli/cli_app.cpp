@@ -1,3 +1,6 @@
+#include <QEventLoop>
+#include <QElapsedTimer>
+#include <QTimer>
 #include "cli_app.h"
 #include "ipc_protocol.h"
 #include "log_parser.h"
@@ -92,7 +95,7 @@ CLIApp::CLIApp(const QString& ipcName)
             this, &CLIApp::onResponseReceived);
     connect(ipc_, &IPCClient::terminalOutputReceived,
             this, &CLIApp::onTerminalOutput);
-    connect(ipc_, &IPCClient::errorOccurred, [](const QString& err) {
+    connect(ipc_, &IPCClient::errorOccurred, this, [](const QString& err) {
         QTextStream out(stdout);
         out << COLOR_RED << "[ERROR] " << err << COLOR_RESET << Qt::endl;
     });
@@ -127,6 +130,7 @@ int CLIApp::run(int argc, char* argv[])
     parser.addOption(QCommandLineOption("send-hex", "发送HEX数据后退出", "HEX"));
     parser.addOption(QCommandLineOption("send-file", "发送二进制文件后退出", "FILE"));
     parser.addOption(QCommandLineOption("connect", "连接串口", "PORT"));
+    parser.addOption(QCommandLineOption("get-hci", "从最近 N 条日志提取 HCI / LMP 结构化数据 (1..500)", "COUNT"));
     parser.addOption(QCommandLineOption("get-logs", "获取最近N条日志", "COUNT"));
     parser.addOption(QCommandLineOption("get-status", "获取连接状态"));
     parser.addOption(QCommandLineOption("pause", "暂停日志输出"));
@@ -153,6 +157,9 @@ int CLIApp::run(int argc, char* argv[])
     parser.addOption(QCommandLineOption("raw-output",
         "终端输出原始字节模式 (不尝试解析, 配合 --subscribe-tab)"));
 
+    parser.addOption(QCommandLineOption("wait-for","等待目标串口的新 RX 文本 (UTF-8)","TEXT"));
+    parser.addOption(QCommandLineOption("wait-hex","等待目标串口的新 RX 字节序列","HEX"));
+    parser.addOption(QCommandLineOption("timeout","等待超时秒数 (1-3600)","SECONDS","5"));
     parser.process(app);
 
     jsonMode_ = parser.isSet("json");
@@ -162,6 +169,39 @@ int CLIApp::run(int argc, char* argv[])
     outputFile_ = parser.value("o");
     ipcName_ = parser.value("ipc");
     listenPort_ = parser.value("p");
+
+    const bool waiting=parser.isSet("wait-for") || parser.isSet("wait-hex");
+    const int seconds=parser.value("timeout").toInt();
+    const bool sendHex=parser.isSet("send-hex"), sendText=parser.isSet("send");
+    auto cleanHex=[](QString s) {
+        s.remove(QRegularExpression("\\s+"));
+        return s.size()%2 || s.contains(QRegularExpression("[^0-9a-fA-F]")) ? QString():s;
+    };
+    const auto needle=parser.isSet("wait-hex") ?
+        QByteArray::fromHex(cleanHex(parser.value("wait-hex")).toLatin1()) : parser.value("wait-for").toUtf8();
+    if (waiting || parser.isSet("timeout")) {
+        const QStringList allowed={"p","port","json","send","send-hex","ipc","timeout","wait-for","wait-hex"};
+        bool invalid=false;
+        for (auto s:parser.optionNames()) invalid |= !allowed.contains(s);
+        if (invalid || needle.isEmpty() || needle.size()>65536 || listenPort_.trimmed().isEmpty() ||
+            (parser.isSet("wait-for") && parser.isSet("wait-hex")) || seconds<1 || seconds>3600 ||
+            (sendHex && (sendText || cleanHex(parser.value("send-hex")).isEmpty())) ||
+            (sendText && parser.value("send").isEmpty())) {
+            QTextStream(stderr) << "Usage: -p PORT (--wait-for TEXT | --wait-hex HEX) [--timeout 1..3600] [--send DATA | --send-hex HEX] [--json]" << Qt::endl;
+            return 1;
+        }
+    }
+
+    if(parser.isSet("get-hci")) {
+        const int n=parser.value("get-hci").toInt();
+        const QStringList allowed={"get-hci","json","p","port","ipc"};
+        bool valid=n>0 && n<=500 && !listenPort_.trimmed().isEmpty();
+        for(const auto& opt:parser.optionNames()) valid &= allowed.contains(opt);
+        if(!valid) {
+            QTextStream(stderr)<<"Usage: --get-hci 1..500 -p PORT [--json]"<<Qt::endl;
+            return 1;
+        }
+    }
 
     bool needsIpc = parser.isSet("list") || parser.isSet("get-status") ||
                     parser.isSet("get-logs") || parser.isSet("send") ||
@@ -215,6 +255,75 @@ int CLIApp::run(int argc, char* argv[])
         return 2;
     }
 
+    if (waiting) {
+        // One connection and one deadline. The GUI acknowledges the RX boundary
+        // before receiving a write, so a prompt reply cannot race a second CLI.
+        QObject::disconnect(ipc_,nullptr,this,nullptr);
+        QEventLoop loop;
+        QTimer deadline;
+        QElapsedTimer elapsed;
+        elapsed.start();
+        deadline.setSingleShot(true);
+        QByteArray tail;
+        QJsonObject result{{"port",listenPort_},{"sent_bytes",0}};
+        const QString statusId=nextReqId(), sendId=nextReqId();
+        bool armed=false, done=false;
+        auto finish=[&](int code,QString message) {
+            if (done) return;
+            done=true;
+            result["message"]=message;
+            result["elapsed_ms"]=elapsed.elapsed();
+            result["success"]=code==0;
+            QTextStream(stdout) << (jsonMode_?QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)):
+                listenPort_+" "+message+" "+result["raw_hex"].toString()) << Qt::endl;
+            loop.exit(code);
+        };
+        connect(&deadline,&QTimer::timeout,&loop,[&]{finish(5,"timeout");});
+        connect(ipc_,&IPCClient::disconnected,&loop,[&]{finish(2,"IPC disconnected");});
+        connect(ipc_,&IPCClient::errorOccurred,&loop,[&](QString err){finish(2,err);});
+        connect(ipc_,&IPCClient::statusChanged,&loop,[&](QJsonObject d){
+            if (!listenPort_.compare(d["port"].toString(),Qt::CaseInsensitive) && !d["connected"].toBool())
+                finish(4,"port disconnected");
+        });
+        connect(ipc_,&IPCClient::responseReceived,&loop,[&](QString id,bool ok,QJsonObject d){
+            if (done || (id!=statusId && id!=sendId)) return;
+            if (!ok) {finish(4,d["message"].toString());return;}
+            if (id==statusId) {
+                if (!d["connected"].toBool() || !d["wait_rx"].toBool() ||
+                    listenPort_.compare(d["port"].toString(),Qt::CaseInsensitive)) {
+                    finish(4,"port disconnected or GUI does not support RX wait"); return;
+                }
+                if (sendHex || sendText) {
+                    ipc_->sendCommand(sendHex?"send_hex":"send_text",
+                        {{"port",listenPort_},{"data",sendHex?cleanHex(parser.value("send-hex")):parser.value("send")},
+                         {"append","CRLF"},{"wait_rx",true}},sendId);
+                    return;
+                }
+            } else {
+                int sent=d["sent_bytes"].toInt();
+                result["sent_bytes"]=sent;
+                const int expected=sendHex?cleanHex(parser.value("send-hex")).size()/2:parser.value("send").toUtf8().size()+2;
+                if (sent!=expected) {finish(4,"short write");return;}
+            }
+            armed=true;
+        });
+        connect(ipc_,&IPCClient::rawDataReceived,&loop,[&](QJsonObject d){
+            if (!armed || done || listenPort_.compare(d["port"].toString(),Qt::CaseInsensitive)) return;
+            tail+=QByteArray::fromHex(d["raw_hex"].toString().toLatin1());
+            const auto pos=tail.indexOf(needle);
+            if (pos>=0) {
+                result["timestamp"]=d["timestamp"];
+                result["raw_hex"]=QString::fromLatin1(tail.toHex(' ').toUpper());
+                result["match_offset"]=pos;
+                result["match_bytes"]=needle.size();
+                finish(0,"matched");
+            } else tail=tail.right(qMin(needle.size()-1,tail.size()));
+        });
+        deadline.start(seconds*1000);
+        ipc_->sendCommand("get_status",{{"port",listenPort_},{"wait_rx",true}},statusId);
+        return loop.exec();
+    }
+
     if (parser.isSet("clear")) {
         QJsonObject params;
         params["port"] = parser.value("p");
@@ -250,6 +359,10 @@ int CLIApp::run(int argc, char* argv[])
         ipc_->sendCommand("get_status", params, reqId);
     }
 
+    else if(parser.isSet("get-hci")) {
+        addPending();
+        ipc_->sendCommand("get_hci",{{"port",listenPort_},{"count",parser.value("get-hci").toInt()}},nextReqId());
+    }
     else if (parser.isSet("get-logs")) {
         bool ok = false;
         int count = parser.value("get-logs").toInt(&ok);
@@ -990,6 +1103,21 @@ void CLIApp::onResponseReceived(const QString& id, bool success, const QJsonObje
         return;
     }
 
+    if(data.contains("frames")) {
+        out<<data["port"].toString()<<" · "<<data["scanned_count"].toInt()<<" rows / "
+           <<data["frame_count"].toInt()<<" frames"<<Qt::endl;
+        for(auto v:data["frames"].toArray()) {
+            auto f=v.toObject();
+            out<<"["<<f["timestamp"].toString()<<"] "<<f["direction"].toString()
+               <<" "<<f["title"].toString()<<"  "<<f["raw"].toString()<<Qt::endl;
+            for (const auto& warning : f["warnings"].toArray())
+                out << (f["mixed_log"].toBool() ? "  提示 · " : "  参数异常 · ")
+                    << warning.toString() << Qt::endl;
+            if (!f["context_hint"].toString().isEmpty())
+                out << "  推测 · " << f["context_hint"].toString() << Qt::endl;
+        }
+        return;
+    }
     if (data.contains("total_count")) {
         int total = data["total_count"].toInt();
         int returned = data["returned_count"].toInt();
@@ -1276,6 +1404,7 @@ void CLIApp::printUsage() const
     out << "  --send-file FILE      发送二进制文件 (Base64编码传输), 完成后退出" << Qt::endl;
     out << "  --list                列出可用串口设备" << Qt::endl;
     out << "  --get-status          显示当前连接状态" << Qt::endl;
+    out << "  --get-hci N -p PORT   解析最近 1..500 行 HCI/LMP，支持 --json" << Qt::endl;
     out << "  --get-logs N          获取最近N条日志" << Qt::endl;
     out << "  --pause               暂停日志输出" << Qt::endl;
     out << "  --resume              恢复日志输出" << Qt::endl;

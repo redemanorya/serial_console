@@ -9,7 +9,8 @@
 enum class LogDisplayMode {
     Auto,
     Text,
-    Hex
+    Hex,
+    Hci
 };
 
 class LogParser {
@@ -36,6 +37,7 @@ public:
     /// 判断数据是否不适合作为普通 UTF-8 文本显示。
     static bool isBinaryData(const QByteArray& data);
     static bool displaysAsHex(const QByteArray& data, LogDisplayMode mode);
+    static bool isTextContinuation(const QByteArray& prefix, const QByteArray& tail);
     static QString decodeEscapedText(const QByteArray& data);
 
     static QString levelColorHex(const QString& level);

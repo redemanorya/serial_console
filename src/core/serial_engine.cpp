@@ -73,6 +73,8 @@ public slots:
         if (!serial_ || !serial_->isOpen()) {
             return -1;
         }
+        // A stalled USB bridge must not queue an unbounded stream of timer writes.
+        if (serial_->bytesToWrite() > 1024*1024) return -1;
         qint64 written = serial_->write(data);
         if (written > 0) {
             emit dataSent(config_.port, written);
@@ -249,6 +251,27 @@ qint64 SerialEngine::sendHex(const QByteArray& data)
     QMetaObject::invokeMethod(worker_, "doWrite", Qt::BlockingQueuedConnection,
                               Q_RETURN_ARG(qint64, result),
                               Q_ARG(QByteArray, data));
+    return result;
+}
+
+QVariantMap SerialEngine::modem(const QString& line, bool high)
+{
+    QVariantMap result{{"error", "串口未连接"}};
+    auto* worker = static_cast<SerialWorker*>(worker_);
+    if (!worker || !isOpen()) return result;
+    QMetaObject::invokeMethod(worker, [=,&result] {
+        auto* port = worker->serial_;
+        if (!port || !port->isOpen()) return;
+        const QSignalBlocker guard(port); // Some drivers reject pin control without losing the link.
+        const bool managed = port->flowControl() == QSerialPort::HardwareControl;
+        QString error;
+        if (line == "RTS" && managed) error = "硬件流控正在管理 RTS";
+        else if (line == "DTR" && !port->setDataTerminalReady(high)) error = port->errorString();
+        else if (line == "RTS" && !port->setRequestToSend(high)) error = port->errorString();
+        const bool dtr=port->isDataTerminalReady();
+        const bool rts=port->isRequestToSend();
+        result={{"dtr",dtr},{"rts",rts},{"managed",managed},{"error",error}};
+    }, Qt::BlockingQueuedConnection);
     return result;
 }
 

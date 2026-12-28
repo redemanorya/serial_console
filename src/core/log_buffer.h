@@ -13,6 +13,8 @@ struct LogEntry {
     QString text;
     QByteArray rawBytes;
     QString portName;
+    // Internal ordering within a tab. Gaps mark filtered rows or session changes.
+    quint64 sequence = 0;
 
     LogEntry() = default;
     LogEntry(const QString& ts, const QString& lvl, const QString& txt,
@@ -25,6 +27,7 @@ public:
     explicit LogBuffer(int maxSize = 10000);
 
     void append(const LogEntry& entry);
+    void replaceLast(const LogEntry& entry);
     void clear();
     QVector<LogEntry> getAll() const;
     QVector<LogEntry> getRecent(int count) const;

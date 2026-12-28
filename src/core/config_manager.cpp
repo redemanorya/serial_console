@@ -209,7 +209,14 @@ bool ConfigManager::load(const QString& path)
     config_.display.theme = display["theme"].toString("dark");
     config_.display.showTimestamp = display["timestamp"].toBool(true);
     config_.display.hexMode = display["hex_mode"].toBool(false);
-    config_.display.fontSize = display["font_size"].toInt(12);
+    config_.display.fontSize = qBound(10,display["font_size"].toInt(12),36);
+    config_.display.timestampColor=display["timestamp_color"].toString();
+    QStringList rates;
+    for (const auto& item:display["rates"].toArray()) {
+        int n=item.toString().toInt();
+        if (n>0 && !rates.contains(QString::number(n))) rates.append(QString::number(n));
+    }
+    config_.display.rates=rates.isEmpty()?DisplayConfig{}.rates:rates;
     config_.display.logFontColor = display["log_font_color"].toString();
     config_.display.bufferSize = display["buffer_size"].toInt(10000);
     config_.display.maxSerialTabs = qBound(1, display["max_serial_tabs"].toInt(DisplayConfig::DefaultMaxSerialTabs),
@@ -266,6 +273,8 @@ bool ConfigManager::load(const QString& path)
         saved.name = sp["name"].toString();
         saved.port = sp["port"].toString();
         saved.showTimestamp = sp["show_timestamp"].toBool(true);
+        saved.receiveMode = sp["receive_mode"].toInt();
+        if (saved.receiveMode<0 || saved.receiveMode>3) saved.receiveMode=0;
         saved.baudrate = sp["baudrate"].toInt(115200);
         int db = sp["databits"].toInt(8);
         if (db != 5 && db != 6 && db != 7 && db != 8) {
@@ -310,6 +319,8 @@ bool ConfigManager::save(const QString& path)
     display["theme"] = config_.display.theme;
     display["timestamp"] = config_.display.showTimestamp;
     display["hex_mode"] = config_.display.hexMode;
+    display["timestamp_color"]=config_.display.timestampColor;
+    display["rates"]=QJsonArray::fromStringList(config_.display.rates);
     display["font_size"] = config_.display.fontSize;
     display["log_font_color"] = config_.display.logFontColor;
     display["buffer_size"] = config_.display.bufferSize;
@@ -373,8 +384,10 @@ bool ConfigManager::save(const QString& path)
         sp["type"] = tabTypeToString(s.type);
         sp["name"] = s.name;
         sp["port"] = s.port;
-        if (s.type == TabType::Serial)
+        if (s.type == TabType::Serial) {
             sp["show_timestamp"] = s.showTimestamp;
+            sp["receive_mode"] = s.receiveMode;
+        }
         sp["baudrate"] = s.baudrate;
         sp["databits"] = static_cast<int>(s.databits);
         switch (s.parity) {
@@ -432,15 +445,20 @@ void ConfigManager::resetToDefault()
     config_ = AppConfig();
 }
 
-void ConfigManager::updateSavedPort(int index, const SavedPort& sp)
+bool ConfigManager::updateSavedPort(int index, const SavedPort& sp)
 {
     if (index < 0 || index >= config_.savedPorts.size()) {
         spdlog::warn("ConfigManager::updateSavedPort: invalid index={}, size={}",
                      index, config_.savedPorts.size());
-        return;
+        return false;
     }
+    const auto previous = config_.savedPorts[index];
     config_.savedPorts[index] = sp;
-    save();
+    if (!save()) {
+        config_.savedPorts[index] = previous;
+        return false;
+    }
     spdlog::info("ConfigManager::updateSavedPort: updated index={}, port={}",
                  index, sp.port.toStdString());
+    return true;
 }

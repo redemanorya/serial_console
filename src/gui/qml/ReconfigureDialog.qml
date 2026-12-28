@@ -8,25 +8,26 @@ ResizablePopup {
     objectName: "serialReconfigure"
     title: DesignSystem.iconSettings + " 更改配置"
     defaultWidth: 420
-    defaultHeight: 330
+    defaultHeight: 406
     minimumWidth: 335
     minimumHeight: 220
 
     property var page: null
     property string saveError: ""
-    readonly property var baudRates: ["115200", "921600", "460800", "230400", "57600", "38400", "19200", "9600"]
 
     onOpened: {
         if (!page) { close(); return }
 
+        appCore.refreshSerialPorts()
         const params = page.connParams()
         const port = params["port"] || page.portName
         portCombo.model = [port].concat(appCore.availableSerialPorts.filter(item => item !== port))
         portCombo.currentIndex = 0
+        portCombo.editText = port
 
-        const baud = String(params["baud"] || 115200)
-        baudCombo.currentIndex = baudRates.indexOf(baud)
-        baudCombo.editText = baud
+        baudCombo.rate = String(params["baud"] || 115200)
+        baudCombo.syncIndex()
+        flow.currentIndex = params["flow_control"] || 0
         dataBitsCombo.currentIndex = Math.max(0, dataBitsCombo.indexOfValue(params["data_bits"] ?? 8))
         parityCombo.currentIndex = Math.max(0, parityCombo.indexOfValue(params["parity"] ?? 0))
         stopBitsCombo.currentIndex = Math.max(0, stopBitsCombo.indexOfValue(params["stop_bits"] ?? 1))
@@ -39,20 +40,22 @@ ResizablePopup {
         if (index < 0) { close(); return }
 
         const port = portCombo.editText.trim()
-        if (!port || !baudCombo.acceptableInput) {
+        if (!port || !baudCombo.valid) {
             saveError = "请输入串口号和有效的波特率"
             return
         }
 
         const params = Object.assign({}, page.connParams(), {
             "port": port,
-            "baud": Number(baudCombo.editText),
+            "baud": Number(baudCombo.rate),
+            "flow_control": flow.currentIndex,
             "data_bits": dataBitsCombo.currentValue,
             "parity": parityCombo.currentValue,
             "stop_bits": stopBitsCombo.currentValue
         })
-        if (!appCore.reconfigureTab(index, params)) {
-            saveError = "该串口已在其他会话打开"
+        const error = appCore.reconfigureTab(index, params)
+        if (error) {
+            saveError = error
             return
         }
         close()
@@ -96,21 +99,17 @@ ResizablePopup {
                 }
                 ConfigField {
                     label: "波特率"
-                    ConfigCombo {
+                    BaudPicker {
                         id: baudCombo
                         objectName: "serialReconfigureBaud"
-                        Accessible.name: "波特率"
-                        model: root.baudRates
-                        editable: true
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        validator: IntValidator { bottom: 1; top: 2147483647; locale: "C" }
-                        onEditTextChanged: root.saveError = ""
+                        anchors.fill: parent
                     }
                 }
                 ConfigField {
                     label: "数据位"
                     ConfigCombo {
                         id: dataBitsCombo
+                        objectName: "serialReconfigureDataBits"
                         Accessible.name: "数据位"
                         model: [8, 7, 6, 5]
                     }
@@ -119,6 +118,7 @@ ResizablePopup {
                     label: "校验位"
                     ConfigCombo {
                         id: parityCombo
+                        objectName: "serialReconfigureParity"
                         Accessible.name: "校验位"
                         textRole: "label"
                         valueRole: "value"
@@ -133,11 +133,16 @@ ResizablePopup {
                     label: "停止位"
                     ConfigCombo {
                         id: stopBitsCombo
+                        objectName: "serialReconfigureStopBits"
                         Accessible.name: "停止位"
                         textRole: "label"
                         valueRole: "value"
                         model: [{ label: "1", value: 1 }, { label: "1.5", value: 3 }, { label: "2", value: 2 }]
                     }
+                }
+                ConfigField {
+                    label: "流控"; Layout.columnSpan: 2
+                    ConfigCombo { id: flow; objectName: "serialReconfigureFlow"; model: ["无","硬件 RTS/CTS","软件 XON/XOFF"] }
                 }
             }
         }
@@ -161,6 +166,7 @@ ResizablePopup {
             }
             Button {
                 Layout.preferredWidth: 66
+                objectName: "serialReconfigureCancel"
                 text: "取消"
                 onClicked: root.close()
             }

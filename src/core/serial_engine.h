@@ -2,6 +2,7 @@
 #define SERIAL_ENGINE_H
 
 #include <QObject>
+#include <QVariantMap>
 #include <QSerialPort>
 #include <QThread>
 #include <QTimer>
@@ -32,6 +33,7 @@ public:
 
     qint64 sendText(const QString& data, const QString& append = "CRLF");
     qint64 sendHex(const QByteArray& data);
+    QVariantMap modem(const QString& line, bool high);
     qint64 sendRaw(const QByteArray& data);
     static QString normalizeAppend(const QString& append);
     static QByteArray textPayload(const QString& data, const QString& append);

@@ -21,6 +21,774 @@ private:
     }
 
 private slots:
+    void mixedHciCom9Replay()
+    {
+        SerialTabPage page;
+        page.setPortName("COM9");
+        const QByteArray input =
+            "TX:01 03 14 <CT-I> 0lad9\n02 00 08 \nRX:04 0e 07 01 03 14 00 00 08 f3\n";
+        receive(page, input);
+        auto* model = static_cast<LogListModel*>(page.logModel());
+        QTRY_COMPARE(model->rowCount(), 3);
+        const auto original = page.getRecentLogs(3);
+        const auto text = model->getRangeText(0, 0, 2, 500);
+        const auto frames = page.recentHci(3)["frames"].toArray();
+        QCOMPARE(frames.size(), 2);
+        const auto cmd = frames[0].toObject();
+        QCOMPARE(cmd["raw"].toString(), QString("01 03 14"));
+        QCOMPARE(cmd["type"].toString(), QString("CMD"));
+        QCOMPARE(cmd["direction"].toString(), QString("TX"));
+        QCOMPARE(cmd["opcode"].toInt(), 0x1403);
+        QVERIFY(cmd["title"].toString().contains("Read Link Quality"));
+        QVERIFY(cmd["header_incomplete"].toBool());
+        QVERIFY(!cmd.contains("handle"));
+        QVERIFY(!cmd["complete"].toBool());
+        QCOMPARE(cmd["validation"].toString(), QString("incomplete"));
+        QCOMPARE(cmd["line_count"].toInt(), 1);
+        QVERIFY(cmd["mixed_log"].toBool());
+        QVERIFY(cmd["warnings"].toArray().first().toString().contains("日志混入"));
+        QCOMPARE(cmd["candidate_raw"].toString(), QString("01 03 14 02 00 08"));
+        const auto hint = cmd["context_hint"].toString();
+        for (const auto* word : {"未合并", "0x1403", "0x0800", "一致"}) QVERIFY(hint.contains(word));
+        const auto evt = frames[1].toObject();
+        QCOMPARE(evt["row"].toInt(), 2);
+        QCOMPARE(evt["handle"].toInt(), 0x0800);
+        QCOMPARE(evt["link_quality"].toInt(), 243);
+        QVERIFY(evt["complete"].toBool());
+        model->setTraceEnabled(true);
+        auto info = [&](int i){ return model->data(model->index(i),LogListModel::TraceRole).toMap(); };
+        QTRY_COMPARE(info(2)["link_quality"].toInt(), 243);
+        QVERIFY(info(1).isEmpty());
+        const auto selection = model->analyzeSelection(text, 0, 2);
+        QCOMPARE(selection.size(), 2);
+        for (const auto* key : {"raw", "candidate_raw", "validation", "warnings", "context_hint", "mixed_log"}) {
+            QCOMPARE(QJsonValue::fromVariant(info(0)[key]), cmd[key]);
+            QCOMPARE(QJsonValue::fromVariant(selection.first().toMap()[key]), cmd[key]);
+        }
+        QVERIFY(!model->analyzeSelection(text).first().toMap().contains("candidate_raw"));
+        QVERIFY(!model->findMatches("0lad9").isEmpty());
+        QVERIFY(model->findMatches("候选拼接").isEmpty());
+        QCOMPARE(model->getRangeText(0, 0, 2, 500), text);
+        QCOMPARE(page.getRecentLogs(3), original);
+        const auto exported = LogExporter::generateText(page.logBuffer_.getAll(), "COM9", LogDisplayMode::Text);
+        QVERIFY(exported.contains("TX:01 03 14 <CT-I> 0lad9"));
+        QVERIFY(!exported.contains("候选拼接"));
+        QCOMPARE(page.txBytes(), 0);
+    }
+
+    void mixedHciEventsAndAcl()
+    {
+        auto describe = [](QString first, QString second) {
+            LogEntry a("15:11:10.223", "RX", first, {}, "COM9");
+            a.sequence = 1;
+            auto b = a;
+            ++b.sequence;
+            b.text = second;
+            const BtLog::Reader row = [&](int i) -> const LogEntry& { return i ? b : a; };
+            return BtLog::read(row, 0, 2).describe(row, 0, 2);
+        };
+        const auto evt = describe("RX:04 0e 07 01 [general] [INF] reset", "03 14 00 00 08 f3");
+        QCOMPARE(evt["event_code"].toInt(), 14);
+        QCOMPARE(evt["candidate_raw"].toString(), QString("04 0E 07 01 03 14 00 00 08 F3"));
+        QCOMPARE(evt["raw"].toString(), QString("04 0E 07 01"));
+        QCOMPARE(evt["expected_size"].toInt(), 10);
+        QVERIFY(!evt.contains("opcode") && !evt.contains("link_quality"));
+        const auto acl = describe("H4:02 00 28 06 00 <CT-I> 1234", "02 00 40 00 aa bb");
+        QCOMPARE(acl["type"].toString(), QString("ACL"));
+        QCOMPARE(acl["handle"].toInt(), 0x0800);
+        QCOMPARE(acl["candidate_raw"].toString(), QString("02 00 28 06 00 02 00 40 00 AA BB"));
+        QVERIFY(!acl.contains("cid"));
+        const auto reset = describe("HCI:01 03 0c [general] [INF] debug", "00");
+        QCOMPARE(reset["candidate_raw"].toString(), QString("01 03 0C 00"));
+        for (const auto& f : {evt, acl, reset}) {
+            QVERIFY(f["mixed_log"].toBool());
+            QCOMPARE(f["line_count"].toInt(), 1);
+            QVERIFY(!f["complete"].toBool());
+            QCOMPARE(f["validation"].toString(), QString("incomplete"));
+            QVERIFY(f["context_hint"].toString().contains("未合并"));
+        }
+        for (const auto& t : {"02 00 00 00 aa bb", "03 00 40 00 aa bb", "01 00 40 00 aa bb"})
+            QVERIFY(!describe("TX:02 00 28 06 00 <CT-I> debug", t).contains("candidate_raw"));
+        QVERIFY(!describe("RX:02 00 18 06 00 [DBG] log", "02 00 40 00 aa bb").contains("candidate_raw"));
+        QVERIFY(!describe("RX:04 0e 06 01 <CT-I> log", "03 14 00 00 08").contains("candidate_raw"));
+        QVERIFY(!describe("RX:04 0f 03 <CT-I> log", "03 14 00").contains("candidate_raw"));
+        const auto complete = describe("TX:01 03 0c 00 <CT-I> debug", "aa");
+        QVERIFY(complete["mixed_log"].toBool());
+        QVERIFY(complete["complete"].toBool());
+        QVERIFY(!complete.contains("candidate_raw"));
+        QCOMPARE(complete["opcode"].toInt(), 0x0c03);
+        for (const auto* invalid : {"HFP TX:01 03 14 <CT-I> debug", "br_afh_map:02 00 08 [DBG] log",
+                "TX:01 <CT-I> 03 14", "TX:01 03 1 <CT-I> tag", "TX:01 03 14 plain text",
+                "TX:01 ZZ 14 [DBG] debug", "TX:01 03 0c 00 ff [DBG] log", "TX:ff ff ff <CT-I> debug",
+                "TX:01 03 00 [DBG] debug", "RX:04 00 [DBG] debug", "cur:01 03 14 [DBG] debug",
+                "01 03 14 <CT-I> debug", "RX:02 ff 0f [DBG] debug", "TX:03 00 00 <CT-I> debug"})
+            QVERIFY2(BtLog::selection(invalid).isEmpty(), invalid);
+    }
+
+    void mixedHciEventChecksOriginalRequest()
+    {
+        LogEntry cmd("15:11:10.223", "RX", "TX:01 05 14 02 00 08", {}, "COM9");
+        cmd.sequence = 5;
+        auto evt = cmd;
+        evt.sequence++;
+        evt.text = "RX:04 0e 07 01 <CT-I> diagnostic";
+        auto tail = evt;
+        tail.sequence++;
+        tail.text = "05 14 00 00 08 f3";
+        const BtLog::Reader row = [&](int i) -> const LogEntry& { return i == 0 ? cmd : i == 1 ? evt : tail; };
+        auto result = [&] { return BtLog::read(row, 1, 3).describe(row, 1, 3); };
+        QVERIFY(result()["context_hint"].toString().contains("上一条请求"));
+        QVERIFY(result()["context_hint"].toString().contains("0x1405"));
+        cmd.text.replace("00 08", "01 08");
+        QVERIFY(!result().contains("candidate_raw"));
+        cmd.sequence--;
+        QVERIFY(result().contains("candidate_raw"));
+        QVERIFY(!result()["context_hint"].toString().contains("一致"));
+        const auto separate = BtLog::selection("TX:01 03 14 <CT-I> debug\n01030c00040e0401030c00");
+        QCOMPARE(separate.size(), 3);
+        QCOMPARE(separate.last().toMap()["type"].toString(), QString("EVT"));
+    }
+
+    void mixedHciBoundariesAndRefresh()
+    {
+        LogEntry head("15:11:10.223", "RX", "TX:01 03 14 <CT-I> 0lad9", {}, "COM9");
+        head.sequence = 21;
+        auto tail = head;
+        tail.sequence++;
+        tail.text = "02 00 08";
+        auto reply = tail;
+        reply.sequence++;
+        reply.text = "RX:04 0e 07 01 03 14 00 00 08 f3";
+        auto describe = [](const QVector<LogEntry>& logs) {
+            const BtLog::Reader row = [&](int i) -> const LogEntry& { return logs[i]; };
+            return BtLog::read(row, 0, logs.size()).describe(row, 0, logs.size());
+        };
+        for (int test = 0; test < 8; ++test) {
+            auto other = tail;
+            switch (test) {
+            case 0: other.portName = "COM8"; break;
+            case 1: other.sequence++; break;
+            case 2: other.timestamp = "15:11:10.224"; break;
+            case 3: other.level = "TX"; break;
+            case 4: other.level = "SYS"; break;
+            case 5: other.text.prepend("RX:"); break;
+            case 6: other.text = "02 00 08 <CT-I> debug"; break;
+            case 7: other.text = "0x02,0x00,0x8"; break;
+            }
+            QVERIFY(!describe({head, other, reply}).contains("candidate_raw"));
+        }
+        for (const auto* bad : {"02 00", "02 00 08 ff", "01 08", "00", "02 00 f8", "02 ff 0f", "02 00 0z"}) {
+            auto other = tail;
+            other.text = bad;
+            QVERIFY(!describe({head, other}).contains("candidate_raw"));
+        }
+        auto embedded = head;
+        embedded.text += " RX:04 0e 07";
+        QVERIFY(!describe({embedded, tail}).contains("candidate_raw"));
+        auto mismatch = reply;
+        mismatch.text.replace("03 14", "05 14");
+        QVERIFY(!describe({head, tail, mismatch}).contains("candidate_raw"));
+        auto later = reply;
+        later.timestamp = "15:11:10.224";
+        QVERIFY(!describe({head, tail, later})["context_hint"].toString().contains("一致"));
+        QVector<LogEntry> burst{head};
+        for (int n = 1; n <= 5; ++n) {
+            auto next = tail;
+            next.sequence = head.sequence + n;
+            burst.append(next);
+            QCOMPARE(describe(burst).contains("candidate_raw"), n <= BtLog::contextRows);
+            burst.last().text = "[general] [INF] diagnostic";
+        }
+        burst[1].text = "[general] [INF] HCI:01 03 0C 00";
+        burst[2].text = tail.text;
+        QVERIFY(!describe(burst).contains("candidate_raw"));
+
+        LogListModel model;
+        model.setTraceEnabled(true);
+        auto info = [&]{ return model.data(model.index(0), LogListModel::TraceRole).toMap(); };
+        model.appendBatch({head});
+        QTRY_VERIFY(info()["mixed_log"].toBool());
+        QVERIFY(!info().contains("candidate_raw"));
+        model.toggleTraceRow(0);
+        QSignalSpy changes(&model, &LogListModel::dataChanged);
+        model.appendBatch({tail});
+        QVERIFY(!changes.isEmpty());
+        QVERIFY(info().contains("candidate_raw"));
+        QVERIFY(!info()["context_hint"].toString().contains("一致"));
+        model.appendBatch({reply});
+        QVERIFY(info()["context_hint"].toString().contains("一致"));
+        mismatch.text = "RX:04 0e 07 01 03 14 00 01 08 f3";
+        model.replaceLast(mismatch);
+        QVERIFY(!info().contains("candidate_raw"));
+        QVERIFY(info()["context_hint"].toString().contains("不符"));
+        QVERIFY(info()["expanded"].toBool());
+        model.replaceLast(reply);
+        QVERIFY(info().contains("candidate_raw"));
+        QCOMPARE(info()["raw"].toString(), QString("01 03 14"));
+    }
+
+    void mixedAfhReplay()
+    {
+        SerialTabPage page;
+        page.setPortName("COM9");
+        const QByteArray input =
+            "<CT-I>0 LMRX:78 [general] [INF] bat_voltage_record_reset: reset\n"
+            "[general] [INF] bat_voltage_record_reset: reset\n"
+            "[general] [INF] battery_acts_charge_status_check: 3->1\n"
+            "fc 80 56 00 01 03 00 00 00 00 00 00 e0 ff 7f\n"
+            "<CT-I>0 LMRX:fe 1f 01\n";
+        receive(page, input);
+        auto* model = static_cast<LogListModel*>(page.logModel());
+        QTRY_COMPARE(model->rowCount(), 5);
+        const auto original = page.getRecentLogs(5);
+        const auto text = model->getRangeText(0, 0, 4, 500);
+        const auto frames = page.recentHci(5)["frames"].toArray();
+        QCOMPARE(frames.size(), 2);
+        const auto prefix = frames.first().toObject();
+        QCOMPARE(prefix["raw"].toString(), QString("78"));
+        QCOMPARE(prefix["line_count"].toInt(), 1);
+        QCOMPARE(prefix["expected_size"].toInt(), 16);
+        QVERIFY(!prefix["complete"].toBool());
+        QCOMPARE(prefix["validation"].toString(), QString("incomplete"));
+        QVERIFY(prefix["mixed_log"].toBool());
+        QVERIFY(prefix["warnings"].toArray().first().toString().contains("日志混入"));
+        QVERIFY(!prefix.contains("used_channels"));
+        QCOMPARE(prefix["candidate_raw"].toString(), QString("78 FC 80 56 00 01 03 00 00 00 00 00 00 E0 FF 7F"));
+        QCOMPARE(frames.last().toObject()["row"].toInt(), 4);
+        model->setTraceEnabled(true);
+        auto info = [&](int i){ return model->data(model->index(i),LogListModel::TraceRole).toMap(); };
+        QTRY_VERIFY(!info(0).isEmpty());
+        for (int i : {1, 2, 3}) QVERIFY(info(i).isEmpty());
+        const auto selection = model->analyzeSelection(text, 0, 4);
+        QCOMPARE(selection.size(), 2);
+        for (const auto& key : {"raw", "candidate_raw", "validation", "warnings", "context_hint", "mixed_log"}) {
+            QCOMPARE(QJsonValue::fromVariant(info(0)[key]), prefix[key]);
+            QCOMPARE(QJsonValue::fromVariant(selection.first().toMap()[key]), prefix[key]);
+        }
+        QVERIFY(!model->analyzeSelection(text).first().toMap().contains("candidate_raw"));
+        QCOMPARE(model->getRangeText(0, 0, 4, 500), text);
+        QCOMPARE(page.getRecentLogs(5), original);
+        QVERIFY(!model->findMatches("bat_voltage_record_reset").isEmpty());
+        QVERIFY(model->findMatches("疑似日志混入").isEmpty());
+        const auto exported = LogExporter::generateText(page.logBuffer_.getAll(), "COM9", LogDisplayMode::Text);
+        QVERIFY(exported.contains("LMRX:78 [general]"));
+        QVERIFY(!exported.contains("疑似日志混入"));
+    }
+
+    void mixedLogCandidateBoundaries()
+    {
+        LogEntry head("18:58:40.951","RX","<CT-I>0 LMRX:78 [general] [INF] message",{},"COM9");
+        head.sequence = 5;
+        auto tail = head;
+        tail.sequence++;
+        tail.text = "fc 80 56 00 01 03 00 00 00 00 00 00 e0 ff 7f";
+        auto describe = [](const LogEntry& a, const LogEntry& b) {
+            const BtLog::Reader row = [&](int i) -> const LogEntry& {return i ? b : a;};
+            return BtLog::read(row,0,2).describe(row,0,2);
+        };
+        QVERIFY(describe(head,tail).contains("candidate_raw"));
+        for (int test = 0; test < 9; ++test) {
+            auto other = tail;
+            switch (test) {
+            case 0: other.portName = "COM8"; break;
+            case 1: other.sequence++; break;
+            case 2: other.timestamp = "18:58:40.952"; break;
+            case 3: other.level = "TX"; break;
+            case 4: other.level = "SYS"; break;
+            case 5: other.text.prepend("LMRX:"); break;
+            case 6: other.text.chop(3); break;
+            case 7: other.text.replace(0,2,"fd"); break; // invalid instant
+            case 8: other.text += " 00"; break;
+            }
+            auto result = describe(head,other);
+            QVERIFY(!result.contains("candidate_raw"));
+            QVERIFY(!result["complete"].toBool());
+            QCOMPARE(result["line_count"].toInt(),1);
+        }
+        const auto escape = BtLog::selection("LMRX:fe [general] [INF] debug").value(0).toMap();
+        QVERIFY(escape["mixed_log"].toBool());
+        QVERIFY(!escape["complete"].toBool());
+        QVERIFY(!escape.contains("extended_opcode"));
+        QVERIFY(BtLog::selection("LMTX:7 [general] bad\nLMRX:zz [INF] error\ncur:78 [INF] info").isEmpty());
+        LogListModel model;
+        model.setTraceEnabled(true);
+        auto first = [&]{ return model.data(model.index(0), LogListModel::TraceRole).toMap(); };
+        model.appendBatch({head});
+        QTRY_VERIFY(first()["mixed_log"].toBool());
+        model.toggleTraceRow(0);
+        QVERIFY(!first().contains("candidate_raw"));
+        QSignalSpy updates(&model,&LogListModel::dataChanged);
+        model.appendBatch({tail});
+        QTRY_VERIFY(!updates.isEmpty());
+        QVERIFY(first()["expanded"].toBool());
+        QVERIFY(first().contains("candidate_raw"));
+        tail.text += " ff";
+        model.replaceLast(tail);
+        QVERIFY(!first().contains("candidate_raw"));
+        model.clear();
+        QCOMPARE(model.rowCount(),0);
+    }
+
+    void incAndDecContext()
+    {
+        SerialTabPage page;
+        page.setPortName("COM9");
+        const QByteArray up = "<CT-I>0 LMRX:fe 1f 01\n<CT-I> cur:50\n<CT-I> INC\n<CT-I> rst:52\n";
+        const QByteArray down = "<CT-I>0 LMRX:fe 1f 00\n<CT-I> cur:56\n<CT-I> DEC\n<CT-I> rst:54\n";
+        const QByteArray shortReply = "<CT-I>0 LMTX:20 15\n";
+        const QByteArray normal = "<CT-I>0 LMTX:fe 20 15\n";
+        receive(page, up + normal + down + normal + up + shortReply + down + shortReply
+                + QByteArray(up).replace("INC","DEC") + shortReply
+                + QByteArray(down).replace("DEC","INC") + shortReply
+                + QByteArray(up).replace("rst:52","rst:48") + shortReply);
+        QTRY_COMPARE(page.bufferSize(), 35);
+        const auto frames = page.recentHci(50)["frames"].toArray();
+        QCOMPARE(frames.size(), 14);
+        for (int i : {1,3}) {
+            QCOMPARE(frames[i].toObject()["title"].toString(), QString("LMP_POWER_CONTROL_RES"));
+            QVERIFY(!frames[i].toObject().contains("context_hint"));
+        }
+        QVERIFY(frames[5].toObject()["context_hint"].toString().contains("升功率"));
+        QVERIFY(frames[7].toObject()["context_hint"].toString().contains("降功率"));
+        for (int i : {5,7,9,11,13}) {
+            QCOMPARE(frames[i].toObject()["validation"].toString(), QString("invalid"));
+            if (i > 7) QVERIFY(!frames[i].toObject().contains("context_hint"));
+        }
+    }
+
+    void afhAndChannelClassification()
+    {
+        auto decode = [](const QString& data) {
+            return BtLog::selection("LMRX:" + data).value(0).toMap();
+        };
+        const QString map20 = "ff ff 0f 00 00 00 00 00 00 00";
+        const auto on = decode("78 fe ff ff 07 01 " + map20);
+        QCOMPARE(on["validation"].toString(), QString("valid"));
+        QCOMPARE(on["used_channels"].toInt(), 20);
+        const auto off = decode("78 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80");
+        QCOMPARE(off["validation"].toString(), QString("valid"));
+        QVERIFY(!off.contains("used_channels"));
+        for (const QString& header : {"78 01 00 00 00 01 ", "78 00 00 00 08 01 ", "78 00 00 00 00 02 "})
+            QCOMPARE(decode(header + map20)["validation"].toString(), QString("invalid"));
+        const auto low = decode("78 00 00 00 00 01 ff ff 07 00 00 00 00 00 00 80");
+        QCOMPARE(low["used_channels"].toInt(), 19);
+        QCOMPARE(low["validation"].toString(), QString("invalid"));
+        QVERIFY(!low["warnings"].toStringList().isEmpty());
+        QCOMPARE(decode("78 00 00 00 00 01 ff ff 07 00 00 00 00 00 00 00")["validation"].toString(),
+                 QString("invalid"));
+        QCOMPARE(decode("78 00 00 00 00 01 ff ff 0f 00 00 00 00 00 00 80")["validation"].toString(),
+                 QString("invalid"));
+        const auto all = decode("78 00 00 00 00 01 ff ff ff ff ff ff ff ff ff 7f");
+        QCOMPARE(all["used_channels"].toInt(),79);
+        QCOMPARE(all["validation"].toString(),QString("valid"));
+        QCOMPARE(decode("78 01 00")["validation"].toString(), QString("incomplete"));
+        const auto classification = decode("ff 11 0c f0 ff ff ff ff ff ff 0f 00");
+        QCOMPARE(classification["validation"].toString(), QString("valid"));
+        const auto edge = decode("fe 11 01 00 00 00 00 00 00 00 00 c0");
+        QCOMPARE(edge["good_channels"].toInt(), 2);
+        QCOMPARE(edge["bad_channels"].toInt(), 1);
+        QCOMPARE(edge["unknown_channels"].toInt(), 76);
+        const auto reserved = decode("ff 11 02 00 00 00 00 00 00 00 00 80");
+        QCOMPARE(reserved["validation"].toString(), QString("invalid"));
+        QCOMPARE(reserved["reserved_channels"].toInt(), 3);
+        QVERIFY(reserved["warnings"].toStringList().join(" ").contains("78"));
+        QCOMPARE(decode("ff 11 02")["validation"].toString(), QString("incomplete"));
+    }
+
+    void powerControlReplay()
+    {
+        SerialTabPage page;
+        page.setPortName("COM9");
+        const QByteArray lines =
+            "TX:01 03 14 02 00 08\nRX:04 0e 07 01 03 14 00 00 08 fc\n"
+            "<CT-I>0 LMRX:fe 1f 00\n<CT-I> cur:62\n<CT-I> DEC\n<CT-I> rst:60\n"
+            "<CT-I>0 LMTX:fe 20 15\n<CT-I> 0la7a\n"
+            "<CT-I>0 LMRX:fe 1f 00\n<CT-I> cur:60\n<CT-I> DEC\n<CT-I> rst:58\n"
+            "<CT-I>0 LMTX:20 15 \n";
+        receive(page, lines);
+        auto *model = static_cast<LogListModel *>(page.logModel());
+        QTRY_COMPARE(model->rowCount(), 13);
+        const auto logs = page.getRecentLogs(20);
+        QCOMPARE(logs.last().toObject()["raw_hex"].toString(),
+                 QString("3C 43 54 2D 49 3E 30 20 4C 4D 54 58 3A 32 30 20 31 35 20 0A"));
+        const auto text = model->getRangeText(0, 0, 12, 500);
+        const auto frames = page.recentHci(20)["frames"].toArray();
+        QCOMPARE(frames.size(), 6);
+        QCOMPARE(frames[1].toObject()["link_quality"].toInt(), 252);
+        QCOMPARE(frames[3].toObject()["title"].toString(), QString("LMP_POWER_CONTROL_RES"));
+        const auto bad = frames.last().toObject();
+        QCOMPARE(bad["raw"].toString(), QString("20 15"));
+        QCOMPARE(bad["size"].toInt(), 2);
+        QCOMPARE(bad["expected_size"].toInt(), 2);
+        QCOMPARE(bad["serial_level"].toString(), QString("RX"));
+        QCOMPARE(bad["direction"].toString(), QString("TX"));
+        QCOMPARE(bad["lmp_opcode"].toInt(), 16);
+        QVERIFY(bad["complete"].toBool());
+        QCOMPARE(bad["validation"].toString(), QString("invalid"));
+        QCOMPARE(bad["key_size"].toInt(), 21);
+        const auto field = bad["fields"].toArray().last().toObject();
+        QCOMPARE(field["label"].toString(), QString("Key_Size"));
+        QCOMPARE(field["hex"].toString(), QString("15"));
+        QVERIFY(field["value"].toString().contains("0x15"));
+        QVERIFY(bad["warnings"].toArray().first().toString().contains("Key_Size"));
+        QVERIFY(bad["context_hint"].toString().contains("疑似缺少 FE"));
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(frames[i].toObject()["warnings"].toArray().isEmpty());
+            QVERIFY(!frames[i].toObject().contains("context_hint"));
+        }
+        const auto alone = page.recentHci(1)["frames"].toArray().first().toObject();
+        QCOMPARE(alone["warnings"], bad["warnings"]);
+        QVERIFY(!alone.contains("context_hint"));
+        model->setTraceEnabled(true);
+        auto annotation = [&] {
+            return model->data(model->index(12), LogListModel::TraceRole).toMap();
+        };
+        QTRY_VERIFY(!annotation().isEmpty());
+        const auto selected = model->analyzeSelection(text, 0, 12);
+        QCOMPARE(selected.size(), frames.size());
+        for (const auto &key : {"validation", "warnings", "fields", "raw", "type", "complete"}) {
+            QCOMPARE(QJsonValue::fromVariant(annotation()[key]), bad[key]);
+            QCOMPARE(QJsonValue::fromVariant(selected.last().toMap()[key]), bad[key]);
+        }
+        QCOMPARE(annotation()["context_hint"].toString(), bad["context_hint"].toString());
+        QCOMPARE(selected.last().toMap()["context_hint"].toString(), bad["context_hint"].toString());
+        QVERIFY(!model->analyzeSelection(text).last().toMap().contains("context_hint"));
+        QVERIFY(BtLog::selection("<CT-I> cur:62\n<CT-I> rst:01").isEmpty());
+        QCOMPARE(model->getRangeText(0, 0, 12, 500), text);
+        QVERIFY(model->findMatches("Key_Size").isEmpty());
+        QCOMPARE(page.getRecentLogs(20), logs);
+        const auto entries = page.logBuffer_.getAll();
+        const auto json = LogExporter::generateJson(entries, page.portName());
+        const auto plain = LogExporter::generateText(entries, page.portName(), LogDisplayMode::Text);
+        for (const auto& output : {json, plain}) {
+            QVERIFY(output.contains("LMTX:20 15"));
+            QVERIFY(!output.contains("Key_Size"));
+            QVERIFY(!output.contains("疑似缺少"));
+        }
+        QCOMPARE(page.txBytes(), 0);
+    }
+
+    void lmpParameterBounds()
+    {
+        for (int tid : {0, 1}) {
+            for (int value : {0, 1, 6, 7, 8, 15, 16, 17, 21, 255}) {
+                const auto bytes = QByteArray(1, char(0x20 | tid)).append(char(value));
+                const auto list = BtLog::selection(QString::fromLatin1(bytes.toHex(' ')));
+                QCOMPARE(list.size(), 1);
+                const auto f = list.first().toMap();
+                const bool valid = value >= 7 && value <= 16;
+                QCOMPARE(f["validation"].toString(), valid ? QString("valid") : QString("invalid"));
+                QCOMPARE(f["tid"].toInt(), tid);
+                QCOMPARE(f["key_size"].toInt(), value);
+                QVERIFY(f["complete"].toBool());
+                QVERIFY(f.contains("warnings"));
+                QCOMPARE(f["warnings"].toStringList().isEmpty(), valid);
+                QVERIFY(!f.contains("context_hint"));
+            }
+        }
+        const auto partial = BtLog::selection("LMTX:20").first().toMap();
+        QCOMPARE(partial["validation"].toString(), QString("incomplete"));
+        QVERIFY(!partial["complete"].toBool());
+        QVERIFY(!partial.contains("key_size"));
+        QVERIFY(partial["warnings"].toStringList().isEmpty());
+        const auto hci = BtLog::selection("TX:01 03 0C 00").first().toMap();
+        QCOMPARE(hci["validation"].toString(), QString("unchecked"));
+        QVERIFY(hci["complete"].toBool());
+    }
+
+    void powerControlParameterBounds()
+    {
+        for (const auto& hex : {"fe 1f 00", "ff 1f 01", "ff 1f 02"}) {
+            const auto f = BtLog::selection("LMRX:" + QString(hex)).first().toMap();
+            QCOMPARE(f["validation"].toString(), QString("valid"));
+            QVERIFY(f["warnings"].toStringList().isEmpty());
+        }
+        for (const auto& hex : {"fe 1f 03", "ff 1f ff"}) {
+            const auto f = BtLog::selection("LMTX:" + QString(hex)).first().toMap();
+            QVERIFY(f["complete"].toBool());
+            QCOMPARE(f["validation"].toString(), QString("invalid"));
+            QCOMPARE(f["warnings"].toStringList().size(), 1);
+            QVERIFY(!f.contains("context_hint"));
+        }
+        for (const auto& hex : {"ff 20 aa", "ff 20 55", "fe 20 15"}) {
+            const auto f = BtLog::selection("LMRX:" + QString(hex)).first().toMap();
+            QCOMPARE(f["validation"].toString(), QString("unchecked"));
+            QVERIFY(f["warnings"].toStringList().isEmpty());
+            const auto fields = f["fields"].toList();
+            QCOMPARE(fields.size(), QString(hex).startsWith("ff") ? 6 : 5);
+            for (int i = 2; i <= 4; ++i)
+                QCOMPARE(fields[i].toMap()["value"].toString(),
+                         QString(hex).endsWith("aa") ? QString("最大功率") : QString("已调整一级"));
+        }
+        const auto shortReply = BtLog::selection("LMTX:fe 20").first().toMap();
+        QCOMPARE(shortReply["validation"].toString(), QString("incomplete"));
+        QVERIFY(shortReply["warnings"].toStringList().isEmpty());
+    }
+
+    void powerHintRequiresContinuousEvidence()
+    {
+        LogEntry request("17:13:34.974", "RX", "<CT-I>0 LMRX:fe 1f 00", {}, "COM9");
+        LogEntry reply("17:13:34.974", "RX", "<CT-I>0 LMTX:20 15", {}, "COM9");
+        request.sequence = 1;
+        reply.sequence = 2;
+        auto hasHint = [](const LogEntry& a, const LogEntry& b) {
+            const BtLog::Reader row = [&](int i) -> const LogEntry& { return i ? b : a; };
+            return BtLog::read(row, 1, 2).describe(row, 1).contains("context_hint");
+        };
+        QVERIFY(hasHint(request, reply));
+        for (const auto& line : {"<CT-I>1 LMRX:fe 1f 00", "<CT-I>0 LMTX:fe 1f 00",
+                                 "<CT-I>0 LMRX:ff 1f 00", "<CT-I>0 LMRX:fe 1f 03",
+                                 "<CT-I>0 LMTX:fe 20 15", "LMRX:fe 1f 00"}) {
+            auto other = request;
+            other.text = line;
+            QVERIFY(!hasHint(other, reply));
+        }
+        for (const auto& line : {"<CT-I>0 LMTX:20 10", "<CT-I>0 LMTX:21 15",
+                                 "<CT-I>0 LMTX:20 ff", "<CT-I>0 LMRX:20 15", "LMTX:20 15"}) {
+            auto other = reply;
+            other.text = line;
+            QVERIFY(!hasHint(request, other));
+        }
+        auto other = reply;
+        other.portName = "COM8";
+        QVERIFY(!hasHint(request, other));
+        other = reply;
+        other.timestamp = "17:13:35.225";
+        QVERIFY(!hasHint(request, other));
+        other.timestamp = "17:13:34.950";
+        QVERIFY(!hasHint(request, other));
+        other = reply;
+        other.sequence = 3;
+        QVERIFY(!hasHint(request, other));
+
+        LogListModel m;
+        m.setMaxEntries(100);
+        m.setTraceEnabled(true);
+        m.appendBatch({request, reply});
+        auto info = [&](int i) { return m.data(m.index(i), LogListModel::TraceRole).toMap(); };
+        QTRY_VERIFY(info(1).contains("context_hint"));
+        m.appendBatch(QVector<LogEntry>(99, LogEntry("17:13:35.000", "RX", "other", {}, "COM9")));
+        QCOMPARE(info(0)["validation"].toString(), QString("invalid"));
+        QVERIFY(!info(0).contains("context_hint"));
+        m.setTraceEnabled(false);
+        QVERIFY(info(0).isEmpty());
+    }
+
+    void powerHintRespectsReconnectFilterAndPause()
+    {
+        SerialTabPage page;
+        page.setPortName("COM9");
+        const QByteArray request = "<CT-I>0 LMRX:fe 1f 00\n";
+        const QByteArray reply = "<CT-I>0 LMTX:20 15\n";
+        auto *model = static_cast<LogListModel *>(page.logModel());
+        model->setTraceEnabled(true);
+        auto last = [&] { return page.recentHci(30)["frames"].toArray().last().toObject(); };
+        receive(page, request);
+        QVERIFY(QMetaObject::invokeMethod(&page, "onEngineStatusChanged", Qt::DirectConnection,
+            Q_ARG(QString, QString("COM9")), Q_ARG(bool, false), Q_ARG(SerialConfig, SerialConfig{})));
+        QVERIFY(QMetaObject::invokeMethod(&page, "onEngineStatusChanged", Qt::DirectConnection,
+            Q_ARG(QString, QString("COM9")), Q_ARG(bool, true), Q_ARG(SerialConfig, SerialConfig{})));
+        receive(page, reply);
+        QTRY_COMPARE(model->rowCount(), 2);
+        QVERIFY(!last().contains("context_hint"));
+        QVERIFY(!model->analyzeSelection(model->getRangeText(0, 0, 1, 500), 0, 1)
+                     .last().toMap().contains("context_hint"));
+        for (const auto& middle : {"<CT-I>0 LMTX:fe 20 15\n", "<CT-I>0 LMRX:fe 11 00\n",
+                                   "<CT-I> DEC\n<CT-I> DEC\n<CT-I> DEC\n<CT-I> DEC\n"}) {
+            page.clearLogs();
+            receive(page, request + middle + reply);
+            QTRY_VERIFY(page.bufferSize() >= 3);
+            QVERIFY(!last().contains("context_hint"));
+        }
+        page.clearLogs();
+        page.setPaused(true);
+        receive(page, request + "<CT-I> DEC\n" + reply);
+        QTRY_COMPARE(page.bufferSize(), 3);
+        QCOMPARE(model->rowCount(), 0);
+        QVERIFY(last().contains("context_hint"));
+        page.setPaused(false);
+        page.setFilter("LM");
+        QCOMPARE(model->rowCount(), 2);
+        auto info = [&](int i) { return model->data(model->index(i), LogListModel::TraceRole).toMap(); };
+        QTRY_COMPARE(info(1)["validation"].toString(), QString("invalid"));
+        QVERIFY(!info(1).contains("context_hint"));
+        QVERIFY(last().contains("context_hint"));
+        page.setFilter("");
+        QTRY_VERIFY(info(2).contains("context_hint"));
+    }
+
+    void mixedBluetoothLogsRemainIntact()
+    {
+        SerialTabPage page,other;
+        const QByteArray lines=
+            "LineIn Play Init\nTX:01 03 14 02 00 08\nRX:04 0e 07 01 03 14 00 00 08 fc\n"
+            "HFP RX:\n+CIEV: 4,2\nle_afh_map: 01 01 f0 01 1c\n"
+            "<CT-I>0 LMRX:78 92 52 3a 01 01 e4 ff 0b 00 00 38 00 00 00 60\n";
+        receive(page,lines);
+        auto* m=static_cast<LogListModel*>(page.logModel());
+        QTRY_COMPARE(m->rowCount(),7);
+        const auto before=page.getRecentLogs(10);
+        const auto text=m->getRangeText(0,0,6,500);
+        auto info=[&](int r){return m->data(m->index(r),LogListModel::TraceRole).toMap();};
+        QVERIFY(info(1).isEmpty());
+        m->setTraceEnabled(true);
+        QTRY_COMPARE(info(2)["link_quality"].toInt(),252);
+        QCOMPARE(info(1)["opcode"].toInt(),0x1403);
+        QCOMPARE(info(1)["handle"].toInt(),0x0800);
+        QCOMPARE(info(1)["direction"].toString(),QString("TX"));
+        QCOMPARE(info(6)["type"].toString(),QString("LMP"));
+        QCOMPARE(info(6)["used_channels"].toInt(),20);
+        for(int i:{0,3,4,5}) QVERIFY(info(i).isEmpty());
+        m->toggleTraceRow(1);
+        QVERIFY(info(1)["expanded"].toBool());
+        QCOMPARE(text,m->getRangeText(0,0,6,500));
+        QCOMPARE(before,page.getRecentLogs(10));
+        QVERIFY(!other.logModel()->property("traceEnabled").toBool());
+        m->setTraceEnabled(false);
+        QVERIFY(info(2).isEmpty());
+        page.setPaused(true);
+        receive(page,"DBG: 01 03 0c 00\n");
+        QTRY_COMPARE(page.recentHci(100)["frame_count"].toInt(),4);
+        QCOMPARE(page.recentHci(1)["frames"].toArray()[0].toObject()["opcode"].toInt(),0x0c03);
+        QCOMPARE(other.recentHci(100)["frame_count"].toInt(),0);
+        QCOMPARE(m->rowCount(),7);
+    }
+
+    void wrappedAclIsRetriedWithoutConsumingLogs()
+    {
+        LogListModel m;
+        auto info=[&](int r){return m.data(m.index(r),LogListModel::TraceRole).toMap();};
+        auto line=[](QString s){return LogEntry("00:00:00.001","RX",s,{},"COM9");};
+        const auto first=line("TX:02 00 08 10 00 0c 00 01 00 03 0e 08 00 45 00 41 00");
+        m.setMaxEntries(100);
+        m.setTraceEnabled(true);
+        m.appendBatch({first});
+        QTRY_COMPARE(info(0)["expected_size"].toInt(),21);
+        QVERIFY(!info(0)["complete"].toBool());
+        m.appendBatch({line("00 0")});
+        QTRY_COMPARE(info(0)["expected_size"].toInt(),21);
+        m.replaceLast(line("00 00 00 00"));
+        QTRY_VERIFY(info(1)["complete"].toBool());
+        QVERIFY(info(0).isEmpty());
+        QCOMPARE(info(1)["line_count"].toInt(),2);
+        QCOMPARE(info(1)["cid"].toInt(),1);
+        QVERIFY(info(1)["title"].toString().contains("Connection Response"));
+        m.appendBatch(QVector<LogEntry>(99,line("Audio Init")));
+        QVERIFY(info(0).isEmpty());
+        m.rebuild({first,line("hello"),line("RX:04 0E 04 01 03 0C 00")});
+        QTRY_COMPARE(info(2)["opcode"].toInt(),0x0c03);
+        QCOMPARE(info(0)["line_count"].toInt(),1);
+        QVERIFY(info(1).isEmpty());
+        m.rebuild({line("DBG: 01 03 14 02")});
+        QTest::qWait(25);
+        QVERIFY(info(0).isEmpty());
+        m.appendBatch({line("00 08")});
+        QTRY_COMPARE(info(1)["handle"].toInt(),0x0800);
+        m.clear();
+        QCOMPARE(m.rowCount(),0);
+    }
+
+    void manualAndBinaryBluetoothParsing()
+    {
+        auto list=BtLog::selection("[12:00:00.112] 0x01, 0x03, 0x0c, 0x00\n"
+                                   "04 0E 07 01 05 14 00 00 08 FC\nnot a packet\n"
+                                   "LMTX:fe 20 03");
+        QCOMPARE(list.size(),3);
+        QCOMPARE(list[1].toMap()["rssi"].toInt(),-4);
+        QCOMPARE(list[2].toMap()["extended_opcode"].toInt(),32);
+        QCOMPARE(BtLog::selection("01030c00040e0401030c00").size(),2);
+        QVERIFY(BtLog::selection("01 0g 0c 00\n01 03 0c 00 ff\n0 1\nLMP:eb ff").isEmpty());
+        SerialTabPage p;
+        p.setReceiveDisplayMode(3);
+        receive(p,QByteArray::fromHex("01030c00040e0401030c00"));
+        QTRY_COMPARE(p.recentHci(10)["frame_count"].toInt(),2);
+        QCOMPARE(p.recentHci(10)["frames"].toArray()[1].toObject()["source"].toString(),QString("binary"));
+    }
+
+    void scheduledSendsStopOnCountDisconnectAndShortWrite()
+    {
+        struct Port : SerialTabPage {
+            QList<QByteArray> writes;
+            bool fail=false;
+            qint64 writeBytes(const QByteArray& data) override {
+                writes<<data;
+                return fail?0:data.size();
+            }
+            bool online(bool value) {
+                return QMetaObject::invokeMethod(this,"onEngineStatusChanged",Qt::DirectConnection,
+                    Q_ARG(QString,QString("COM9")),Q_ARG(bool,value),Q_ARG(SerialConfig,SerialConfig{}));
+            }
+        } port;
+        QVERIFY(port.online(true));
+        QVERIFY(!port.startTimed("01 ZZ",true,"NONE",20,2));
+        QVERIFY(!port.startTimed("01 FF",true,"NONE",19,2));
+        QSignalSpy sent(&port,&SerialTabPage::commandSent);
+        QVERIFY(port.startTimed("01 FF",true,"CRLF",20,3));
+        QCOMPARE(port.writes.size(),1);
+        QTRY_VERIFY(!port.sending());
+        QCOMPARE(port.writes.size(),3);
+        QCOMPARE(port.txBytes(),6);
+        QCOMPARE(sent.size(),1);
+        QCOMPARE(port.writes.last(),QByteArray::fromHex("01ff"));
+        QVERIFY(port.startTimed("AT",false,"CRLF",20,0));
+        QCOMPARE(port.writes.last(),QByteArray("AT\r\n"));
+        QVERIFY(port.online(false));
+        QVERIFY(port.online(true));
+        QTest::qWait(55);
+        QCOMPARE(port.writes.size(),4);
+        port.fail=true;
+        QVERIFY(!port.startTimed("AT",false,"NONE",20,0));
+        QVERIFY(!port.sending());
+        QVERIFY(!port.sendError().isEmpty());
+    }
+
+    void rawIpcPrecedesDisplayAndIgnoresPause()
+    {
+        SerialTabPage p;
+        p.setPaused(true);
+        QSignalSpy raw(&p,&SerialTabPage::rawDataReceived);
+        receive(p,"no newline");
+        QCOMPARE(raw.size(),1);
+        QCOMPARE(raw.first().first().toByteArray(),QByteArray("no newline"));
+        QCOMPARE(p.bufferSize(),0);
+        p.setSplit(2,"32");
+        receive(p,QByteArray(5000,'A'));
+        QCOMPARE(raw.size(),3);
+        QCOMPARE(raw.at(1).first().toByteArray().size(),4096);
+        QCOMPARE(raw.at(2).first().toByteArray().size(),904);
+    }
+
+    void hciAndSplitBoundaries()
+    {
+        SerialTabPage p;
+        p.setReceiveDisplayMode(3);
+        receive(p,QByteArray::fromHex("040e04"));
+        QCOMPARE(p.bufferSize(),0);
+        receive(p,QByteArray::fromHex("01030c000201200200abcd03010001ff0501000140ff01030c00"));
+        QCOMPARE(p.bufferSize(),5);
+        auto* m=static_cast<LogListModel*>(p.logModel());
+        QTRY_COMPARE(m->rowCount(),5);
+        QVERIFY(m->getText(0).contains("Reset"));
+        QVERIFY(m->getText(3).contains("ISO"));
+        QCOMPARE(m->hciDetail(0)["fields"].toList().size(),6);
+        QVERIFY(p.getRecentLogs(5).first().toObject()["hci"].toObject()["title"].toString().contains("Reset"));
+        p.setReceiveDisplayMode(0);
+        p.clearLogs();
+        QVERIFY(!p.setSplit(3,"F"));
+        QVERIFY(p.setSplit(3,"0D0A"));
+        receive(p,"abc\r"); receive(p,"\nxyz\r\n");
+        QCOMPARE(p.bufferSize(),2);
+        QCOMPARE(p.getRecentLogs(2).first().toObject()["raw_hex"].toString(),QString("61 62 63 0D 0A"));
+        QVERIFY(p.setSplit(2,"2"));
+        receive(p,"12345");
+        QCOMPARE(p.bufferSize(),4);
+        QVERIFY(p.setSplit(1,"15"));
+        receive(p,"678");
+        QTRY_COMPARE(p.bufferSize(),6);
+        QVERIFY(!p.startTimed("AA",true,"NONE",20,2));
+        QVERIFY(!p.sending());
+    }
+
     void sustainedTrafficRefreshesWithoutWaitingForSilence()
     {
         SerialTabPage first;
@@ -274,13 +1042,17 @@ private slots:
         manager.resetToDefault();
         auto& display = manager.config().display;
         display.theme = "light";
-        display.fontSize = 16;
+        display.fontSize = 36;
+        display.timestampColor="#abc123";
+        display.rates={"512000","1000000"};
         display.logFontColor = "#37b9ad";
         display.bufferSize = 750;
         display.maxSerialTabs = 8;
         SavedPort first;
         first.port = "COM9";
         first.showTimestamp = false;
+        first.receiveMode=3;
+        first.flowcontrol=QSerialPort::HardwareControl;
         SavedPort second;
         second.port = "COM30";
         manager.config().savedPorts = {first, second};
@@ -293,12 +1065,16 @@ private slots:
 
         const auto& restored = manager.config().display;
         QCOMPARE(restored.theme, QStringLiteral("light"));
-        QCOMPARE(restored.fontSize, 16);
+        QCOMPARE(restored.fontSize, 36);
+        QCOMPARE(restored.timestampColor,QString("#abc123"));
+        QCOMPARE(restored.rates.size(),2);
         QCOMPARE(restored.logFontColor, QStringLiteral("#37b9ad"));
         QCOMPARE(restored.bufferSize, 750);
         QCOMPARE(restored.maxSerialTabs, 8);
         QCOMPARE(manager.config().savedPorts.size(), 2);
         QVERIFY(!manager.config().savedPorts[0].showTimestamp);
+        QCOMPARE(manager.config().savedPorts[0].receiveMode,3);
+        QCOMPARE(manager.config().savedPorts[0].flowcontrol,QSerialPort::HardwareControl);
         QVERIFY(manager.config().savedPorts[1].showTimestamp);
         QVERIFY(!restored.autoScroll);
         QVERIFY(!restored.autoCheckUpdate);
@@ -406,10 +1182,10 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(page.bufferSize(), 1, 300);
         const QJsonObject entry = page.getRecentLogs(1).first().toObject();
         QCOMPARE(entry["raw_hex"].toString(), QStringLiteral("FF 41 0D 0A"));
-        QCOMPARE(entry["text"].toString(), QStringLiteral("\\FFA"));
+        QCOMPARE(entry["text"].toString(), QStringLiteral("\\xFFA"));
         auto* model = qobject_cast<LogListModel*>(page.logModel());
         QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 1, 300);
-        QVERIFY(model->getText(0).endsWith(QStringLiteral("\\FFA")));
+        QVERIFY(model->getText(0).endsWith(QStringLiteral("\\xFFA")));
     }
 
     void mixedStartupBurstKeepsReadableLines()
@@ -432,7 +1208,7 @@ private slots:
         QCOMPARE(restored, burst);
         auto* model = qobject_cast<LogListModel*>(page.logModel());
         QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(), 3, 300);
-        const QString expected = QStringLiteral("Start U\\F0\\F0\\00\\F8\\00\\F0\\00\\00\\F8DCDC 1@Circuit");
+        const QString expected = QStringLiteral("Start U\\xF0\\xF0\\x00\\xF8\\x00\\xF0\\x00\\x00\\xF8DCDC 1@Circuit");
         QVERIFY(model->getText(0).endsWith(QStringLiteral("jump_to_code_addr")));
         QVERIFY(model->getText(1).endsWith(expected));
         QVERIFY(model->getText(2).endsWith(QStringLiteral("Rst:0x20-LVD")));
@@ -447,7 +1223,122 @@ private slots:
     void escapedTextPreservesValidUtf8AndEscapesIncompleteBytes()
     {
         const QByteArray raw = QStringLiteral("启动🙂").toUtf8() + QByteArray::fromHex("7FC2A2F09F");
-        QCOMPARE(LogParser::decodeEscapedText(raw), QStringLiteral("启动🙂\\7F¢\\F0\\9F"));
+        QCOMPARE(LogParser::decodeEscapedText(raw), QStringLiteral("启动🙂\\x7F¢\\xF0\\x9F"));
+    }
+
+    void splitBootLogKeepsFirstTimestampAndRawBytes()
+    {
+        const auto gbk = QByteArray::fromHex("D5FDB3A3C6F4B6AF");
+        const auto colon = QByteArray::fromHex("A3BA");
+        const QByteArray stream = "Rst:0x2-Power/Pin\r\n\r\n" + QByteArray(64, '*') +
+             "\r\nB62_Audio_SDK\r\n" + gbk + "\r\nAudioCore" + colon +
+             "Effect service started\r\nMicVolume:12,12\r\n";
+        for (const int offset : {12, 13}) {
+            SerialTabPage p;
+            p.setPortName("COM9");
+            QSignalSpy raw(&p, &SerialTabPage::rawDataReceived);
+            QSignalSpy entries(&p, &SerialTabPage::logEntryCreated);
+            receive(p, stream.left(offset));
+            QTRY_COMPARE_WITH_TIMEOUT(p.logModel_.rowCount(), 1, 300);
+            QCOMPARE(p.logBuffer_.getAll().first().rawBytes, stream.left(offset));
+            const auto firstTime = p.logBuffer_.getAll().first().timestamp;
+            QTest::qWait(45);
+            receive(p,stream.mid(offset,stream.size()-offset-3));
+            QTRY_COMPARE_WITH_TIMEOUT(p.logModel_.rowCount(), 7, 350);
+            receive(p,stream.right(3));
+            QTRY_VERIFY(p.logModel_.getText(6).endsWith("MicVolume:12,12"));
+            const auto rows = p.logBuffer_.getAll();
+            QCOMPARE(rows.size(),7);
+            QCOMPARE(rows.first().timestamp,firstTime);
+            QVERIFY(p.logModel_.getText(0).endsWith("Rst:0x2-Power/Pin"));
+            QVERIFY(p.logModel_.getText(4).endsWith(QStringLiteral("正常启动")));
+            QVERIFY(p.logModel_.getText(5).endsWith(QStringLiteral("AudioCore：Effect service started")));
+            QCOMPARE(p.logModel_.findMatches(QStringLiteral("正常启动"),false,false,false).size(),1);
+            QVERIFY(LogExporter::generateText(rows,"COM9").contains(QStringLiteral("正常启动")));
+            QCOMPARE(p.rxBytes(), stream.size());
+            QByteArray buffered,received,broadcast;
+            for (const auto& e : rows) buffered += e.rawBytes;
+            for (const auto& e : raw) received += e.first().toByteArray();
+            for (const auto& e : entries) broadcast += qvariant_cast<LogEntry>(e.first()).rawBytes;
+            QCOMPARE(buffered,stream);
+            QCOMPARE(received,stream);
+            QCOMPARE(broadcast,stream);
+            p.setReceiveDisplayMode(int(LogDisplayMode::Hex));
+            QVERIFY(p.logModel_.getText(4).contains("D5 FD B3 A3 C6 F4 B6 AF 0D 0A"));
+        }
+    }
+
+    void provisionalLineEndsAtProtocolOrDirectionChange()
+    {
+        SerialTabPage p;
+        const auto frame = QByteArray::fromHex("4F52455011000A0000000000115A5AAAA1");
+        receive(p,"prompt");
+        QTRY_COMPARE(p.bufferSize(),1);
+        receive(p,frame);
+        QTRY_COMPARE(p.logModel_.rowCount(),2);
+        QCOMPARE(p.logBuffer_.getAll()[1].rawBytes,frame);
+        QVERIFY(p.logModel_.getText(1).contains("4F 52 45 50 11 00 0A"));
+        receive(p,"second");
+        QTRY_COMPARE(p.bufferSize(),3);
+        p.appendTxEntry(frame);
+        receive(p,"fresh\r\n");
+        QTRY_COMPARE(p.logModel_.rowCount(),5);
+        const auto rows = p.logBuffer_.getAll();
+        QCOMPARE(rows[2].rawBytes,QByteArray("second"));
+        QCOMPARE(rows[3].level,QString("TX"));
+        QCOMPARE(rows[4].rawBytes,QByteArray("fresh\r\n"));
+        p.clearLogs();
+        p.setFilter("complete");
+        receive(p,"comp");
+        QTRY_COMPARE(p.bufferSize(),1);
+        receive(p,"lete\r\n");
+        QTRY_COMPARE(p.logModel_.rowCount(),1);
+        QCOMPARE(p.bufferSize(),1);
+        p.setFilter({});
+        receive(p,"one");
+        QTRY_COMPARE(p.logModel_.rowCount(),2);
+        p.setPaused(true);
+        receive(p,"two\r\n");
+        QTRY_VERIFY(p.logBuffer_.getAll().last().text == "onetwo");
+        QVERIFY(p.logModel_.getText(1).endsWith("one"));
+        p.setPaused(false);
+        QVERIFY(p.logModel_.getText(1).endsWith("onetwo"));
+    }
+
+    void multibyteContinuationDoesNotSwallowProtocol()
+    {
+        QList<QByteArray> lines{QStringLiteral("正常启动\r\n").toUtf8()};
+#ifdef Q_OS_WIN
+        lines.append(QByteArray::fromHex("D5FDB3A3C6F4B6AF0D0A"));
+#endif
+        for (const auto& line : lines) {
+            SerialTabPage p;
+            receive(p, "application boot\r\n" + line.left(line.size()-3));
+            p.flushRawBurst();
+            receive(p, line.right(3) + "ready\r\n");
+            p.flushRawBurst();
+            const auto rows = p.logBuffer_.getAll();
+            QCOMPARE(rows.size(),3);
+            QCOMPARE(rows[1].text,QStringLiteral("正常启动"));
+            QCOMPARE(rows[1].rawBytes,line);
+            QVERIFY(!LogParser::isTextContinuation(line.left(3), QByteArray::fromHex("4F52455011000A0000000000115A5AAAA1")));
+        }
+    }
+
+    void legacyTextDoesNotClaimBinaryOrUtf8()
+    {
+        const auto mode = LogDisplayMode::Auto;
+        const auto chinese = QStringLiteral("正常启动\r\n");
+        const auto gbk = QByteArray::fromHex("D5FDB3A3C6F4B6AF0D0A");
+        QVERIFY(!LogParser::displaysAsHex(chinese.toUtf8(),mode));
+        QCOMPARE(LogParser::decodeEscapedText(chinese.toUtf8()),chinese);
+#ifdef Q_OS_WIN
+        QCOMPARE(LogParser::decodeEscapedText(gbk),chinese);
+        QVERIFY(!LogParser::displaysAsHex(gbk,mode));
+#endif
+        QVERIFY(LogParser::displaysAsHex(gbk,LogDisplayMode::Hex));
+        QVERIFY(LogParser::displaysAsHex(QByteArray::fromHex("AABBCCDD"),mode));
+        QVERIFY(LogParser::displaysAsHex(QByteArray::fromHex("4F52455011000A0000000000115A5AAAA1"),mode));
     }
 
     void smartTextModeRendersBinaryAsCompactHex()
